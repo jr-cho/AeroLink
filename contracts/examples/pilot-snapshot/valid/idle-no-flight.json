@@ -1,0 +1,33 @@
+{
+  "schema_version": "5.0",
+  "server_time": "2026-11-24T12:30:10Z",
+  "aircraft": {
+    "id": "demo-02",
+    "callsign": "DEMO2",
+    "kind": "demo",
+    "lat": 28.5455,
+    "lon": -81.3342,
+    "alt_m": 25.0,
+    "heading_deg": 0.0,
+    "ground_speed_mps": 0.0,
+    "status": "idle",
+    "last_seen": "2026-11-24T12:30:10Z"
+  },
+  "flight": null,
+  "nearby": [
+    {
+      "id": "sim-p03",
+      "callsign": "SIMP03",
+      "kind": "sim",
+      "lat": 28.06,
+      "lon": -81.8,
+      "alt_m": 305.0,
+      "heading_deg": 120.0,
+      "ground_speed_mps": 61.0,
+      "status": "flying",
+      "last_seen": "2026-11-24T12:30:10Z"
+    }
+  ],
+  "route_congestion": [],
+  "reroute_offer": null
+}

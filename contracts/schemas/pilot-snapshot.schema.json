@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/pilot-snapshot.schema.json",
+  "title": "Pilot snapshot",
+  "description": "WS /ws/pilot: what one paired pilot screen needs, about once a second.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "server_time",
+    "aircraft",
+    "flight",
+    "nearby",
+    "route_congestion",
+    "reroute_offer"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "server_time": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "aircraft": {
+      "$ref": "common.schema.json#/$defs/live_aircraft"
+    },
+    "flight": {
+      "oneOf": [
+        {
+          "$ref": "flight.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "nearby": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "common.schema.json#/$defs/live_aircraft"
+      }
+    },
+    "route_congestion": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/segment_congestion"
+      }
+    },
+    "reroute_offer": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/reroute_offer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

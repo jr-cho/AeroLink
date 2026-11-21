@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/route-request.schema.json",
+  "title": "Route request",
+  "description": "A pilot or Ops asks for route options to a destination. The origin is the aircraft's own position.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "message_id",
+    "request_id",
+    "aircraft_id",
+    "timestamp",
+    "destination_node"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "message_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "aircraft_id": {
+      "$ref": "common.schema.json#/$defs/aircraft_id"
+    },
+    "timestamp": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "destination_node": {
+      "$ref": "common.schema.json#/$defs/node_id"
+    },
+    "traffic_horizon_min": {
+      "description": "Optional prediction limit in minutes: traffic is read no later than now plus this. Absent or null reads the whole forecast.",
+      "enum": [0, 15, 30, null]
+    }
+  }
+}

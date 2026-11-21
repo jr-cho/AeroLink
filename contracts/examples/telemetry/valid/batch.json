@@ -1,0 +1,32 @@
+[
+  {
+    "schema_version": "5.0",
+    "aircraft_id": "unit-001",
+    "timestamp": "2026-11-24T12:30:10Z",
+    "lat": 28.0395,
+    "lon": -81.9498,
+    "alt_m": 300.0,
+    "heading_deg": 85.5,
+    "ground_speed_mps": 58.2
+  },
+  {
+    "schema_version": "5.0",
+    "aircraft_id": "unit-001",
+    "timestamp": "2026-11-24T12:30:11Z",
+    "lat": 28.0396,
+    "lon": -81.949,
+    "alt_m": 300.0,
+    "heading_deg": 85.5,
+    "ground_speed_mps": 58.2
+  },
+  {
+    "schema_version": "5.0",
+    "aircraft_id": "unit-001",
+    "timestamp": "2026-11-24T12:30:12Z",
+    "lat": 28.0397,
+    "lon": -81.9482,
+    "alt_m": 300.0,
+    "heading_deg": 85.5,
+    "ground_speed_mps": 58.2
+  }
+]

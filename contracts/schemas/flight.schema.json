@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/flight.schema.json",
+  "title": "Flight",
+  "description": "A planned flight: GET /api/flights/{id}, and the entries of flight_results[] and pilot-snapshot.flight.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "flight_id",
+    "aircraft_id",
+    "status",
+    "option",
+    "predicted_eta",
+    "live_eta",
+    "result"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "flight_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "aircraft_id": {
+      "$ref": "common.schema.json#/$defs/aircraft_id"
+    },
+    "status": {
+      "enum": [
+        "planned",
+        "flying",
+        "landed",
+        "ended"
+      ]
+    },
+    "option": {
+      "$ref": "common.schema.json#/$defs/route_option"
+    },
+    "predicted_eta": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "live_eta": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "result": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/flight_result"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  }
+}

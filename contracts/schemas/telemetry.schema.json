@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/telemetry.schema.json",
+  "title": "Telemetry",
+  "description": "Position report from an aircraft (unit or simulator), about 1 Hz. One record, or an array of 1 to 100 records (a batch).",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/record"
+    },
+    {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/record"
+      }
+    }
+  ],
+  "$defs": {
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "aircraft_id",
+        "timestamp",
+        "lat",
+        "lon",
+        "heading_deg",
+        "ground_speed_mps"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "common.schema.json#/$defs/schema_version"
+        },
+        "aircraft_id": {
+          "$ref": "common.schema.json#/$defs/aircraft_id"
+        },
+        "timestamp": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "lat": {
+          "$ref": "common.schema.json#/$defs/lat"
+        },
+        "lon": {
+          "$ref": "common.schema.json#/$defs/lon"
+        },
+        "alt_m": {
+          "$ref": "common.schema.json#/$defs/alt_m",
+          "description": "optional: metres above mean sea level"
+        },
+        "heading_deg": {
+          "$ref": "common.schema.json#/$defs/heading_deg"
+        },
+        "ground_speed_mps": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 150
+        },
+        "vertical_speed_mps": {
+          "type": "number",
+          "minimum": -50,
+          "maximum": 50,
+          "description": "optional: with ground_speed_mps, tells a parked aircraft from a hovering one"
+        },
+        "fix": {
+          "enum": [
+            "none",
+            "2d",
+            "3d"
+          ],
+          "description": "optional: GNSS fix type; the service drops anything but 3d when present"
+        },
+        "hdop": {
+          "type": "number",
+          "minimum": 0,
+          "description": "optional: GNSS horizontal dilution of precision; the service drops hdop > 5 when present"
+        }
+      }
+    }
+  }
+}

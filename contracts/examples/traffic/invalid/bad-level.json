@@ -1,0 +1,12 @@
+{
+  "schema_version": "5.0",
+  "forecast_time": "2026-11-24T12:30:10Z",
+  "edges": [
+    {
+      "edge": "wp-lakeland->wp-bartow",
+      "now": "gridlock",
+      "in_15_min": "heavy",
+      "in_30_min": "moderate"
+    }
+  ]
+}

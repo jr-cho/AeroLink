@@ -1,0 +1,15 @@
+{
+  "schema_version": "5.0",
+  "aircraft_id": "unit-001",
+  "timestamp": "2026-11-24T12:30:10Z",
+  "position": {
+    "lat": 28.0,
+    "lon": -81.9,
+    "alt_msl_m": 300.0
+  },
+  "motion": {
+    "ground_speed_mps": 58.2,
+    "course_deg": 85.5,
+    "vertical_speed_mps": 0.0
+  }
+}

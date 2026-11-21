@@ -1,0 +1,61 @@
+# Secrets and environment
+.env
+.env.*
+!.env.example
+
+# Keys and certificates
+*.key
+*.pem
+*.p12
+
+# Python (backend/)
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+# Keep backend/uv.lock and backend/.python-version committed (CI needs them)
+
+# Hugging Face / model caches
+.cache/
+backend/.cache/
+
+# Real-world data (adsb.lol, ODbL): reproduced by the pipeline, never committed
+backend/data/realdata/
+backend/data/raw/
+
+# Scratch output from local runs (committed results live in backend/eval-results/)
+backend/eval-results/tmp/
+
+# Map page (web/, Vite + TypeScript)
+web/node_modules/
+web/dist/
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.log
+
+# Raw airspace / FDOT / FDEP downloads (large; reproducible)
+airspace/source/
+
+# Basemap and device tile set (large; reproducible)
+basemap/
+
+# Local dev database (backend/aerolink-dev.db, sqlite)
+*.db
+compose.override.yaml
+
+# QR labels from device provisioning (contain pairing codes)
+labels/
+temp/
+.work/

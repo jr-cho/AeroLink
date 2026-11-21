@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/traffic.schema.json",
+  "title": "Traffic",
+  "description": "Predicted traffic level of every corridor edge now, in 15 minutes and in 30 minutes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "forecast_time",
+    "edges"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "forecast_time": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "edge",
+          "now",
+          "in_15_min",
+          "in_30_min"
+        ],
+        "properties": {
+          "edge": {
+            "$ref": "common.schema.json#/$defs/edge_id"
+          },
+          "now": {
+            "$ref": "common.schema.json#/$defs/traffic_level"
+          },
+          "in_15_min": {
+            "$ref": "common.schema.json#/$defs/traffic_level"
+          },
+          "in_30_min": {
+            "$ref": "common.schema.json#/$defs/traffic_level"
+          }
+        }
+      }
+    }
+  }
+}

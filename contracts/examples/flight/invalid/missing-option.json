@@ -1,0 +1,9 @@
+{
+  "schema_version": "5.0",
+  "flight_id": "c0ffee00-1234-4abc-8def-0123456789ab",
+  "aircraft_id": "demo-01",
+  "status": "flying",
+  "predicted_eta": "2026-11-24T12:49:10Z",
+  "live_eta": "2026-11-24T12:49:50Z",
+  "result": null
+}

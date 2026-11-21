@@ -1,0 +1,81 @@
+{
+  "schema_version": "5.0",
+  "server_time": "2026-11-24T12:30:10Z",
+  "forecaster": "aerolink-gbm",
+  "degraded": false,
+  "aircraft": [
+    {
+      "id": "demo-01",
+      "callsign": "DEMO1",
+      "kind": "demo",
+      "lat": 28.1021,
+      "lon": -81.721,
+      "alt_m": 310.0,
+      "heading_deg": 85.5,
+      "ground_speed_mps": 58.2,
+      "status": "flying",
+      "last_seen": "2026-11-24T12:30:10Z"
+    },
+    {
+      "id": "demo-02",
+      "callsign": "DEMO2",
+      "kind": "demo",
+      "lat": 28.5455,
+      "lon": -81.3342,
+      "alt_m": 25.0,
+      "heading_deg": 0.0,
+      "ground_speed_mps": 0.0,
+      "status": "idle",
+      "last_seen": "2026-11-24T12:30:10Z"
+    },
+    {
+      "id": "sim-p03",
+      "callsign": "SIMP03",
+      "kind": "sim",
+      "lat": 28.06,
+      "lon": -81.8,
+      "alt_m": 305.0,
+      "heading_deg": 120.0,
+      "ground_speed_mps": 61.0,
+      "status": "flying",
+      "last_seen": "2026-11-24T12:30:10Z"
+    }
+  ],
+  "flights": [
+    {
+      "id": "c0ffee00-1234-4abc-8def-0123456789ab",
+      "aircraft_id": "demo-01",
+      "path": [
+        "ev-lal",
+        "wp-haines-city",
+        "wp-lake-wales",
+        "ev-orl"
+      ],
+      "origin": "ev-lal",
+      "destination": "ev-orl",
+      "predicted_eta": "2026-11-24T12:49:10Z",
+      "predicted_p10": "2026-11-24T12:48:10Z",
+      "predicted_p90": "2026-11-24T12:50:40Z",
+      "live_eta": "2026-11-24T12:49:40Z"
+    }
+  ],
+  "traffic": {
+    "schema_version": "5.0",
+    "forecast_time": "2026-11-24T12:30:10Z",
+    "edges": [
+      {
+        "edge": "wp-lakeland->wp-bartow",
+        "now": "moderate",
+        "in_15_min": "heavy",
+        "in_30_min": "moderate"
+      },
+      {
+        "edge": "wp-auburndale->wp-lakeland",
+        "now": "low",
+        "in_15_min": "moderate",
+        "in_30_min": "low"
+      }
+    ]
+  },
+  "flight_results": []
+}

@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/route-response.schema.json",
+  "title": "Route response",
+  "description": "Ranked route options for a request, best first, with the shortest-path baseline always present and marked. Advisory only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "message_id",
+    "request_id",
+    "aircraft_id",
+    "status",
+    "method",
+    "forecast_time",
+    "forecaster",
+    "degraded",
+    "graph_version",
+    "constraints_cycle",
+    "reason",
+    "options"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "message_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "aircraft_id": {
+      "$ref": "common.schema.json#/$defs/aircraft_id"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "no_route",
+        "error"
+      ]
+    },
+    "method": {
+      "$ref": "common.schema.json#/$defs/route_method"
+    },
+    "forecast_time": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "forecaster": {
+      "$ref": "common.schema.json#/$defs/forecaster"
+    },
+    "degraded": {
+      "type": "boolean",
+      "description": "true when the cv fallback produced this response"
+    },
+    "graph_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "constraints_cycle": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "reason": {
+      "oneOf": [
+        {
+          "type": "string",
+          "maxLength": 200
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "options": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "$ref": "common.schema.json#/$defs/route_option"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "status": {
+        "const": "ok"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "options": {
+        "minItems": 1
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "options": {
+        "maxItems": 0
+      },
+      "reason": {
+        "type": "string"
+      }
+    }
+  }
+}
