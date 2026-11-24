@@ -1,0 +1,85 @@
+# Demo congestion. SYNTHETIC scenario for demos and tests: not real traffic, demand or events.
+# Aircraft on the I-4 corridor between Lakeland and downtown Tampa fly at 0.4 x normal speed (`corridor_slowdowns`,
+# simulator physics only). The route engine sees the slowdown only through telemetry, so the longer detour via Bartow wins.
+# Demo O/D is ev-lal to ev-water-st. Scripted shuttles make the slow corridor visible, and demo aircraft stay parked.
+name: demo_congestion
+seed: 61
+start_time: "2026-11-24T07:30:00-05:00"
+duration_s: 7200
+dt_s: 1.0
+fleet:
+  passenger: 8
+demo_aircraft:
+  ev-orl: 2
+  ev-lal: 1
+  ev-suntrax: 1
+fleet_staging:
+  ev-water-st: 8
+stand_capacity:
+  ev-water-st: 10
+  ev-suntrax: 10
+pad_turnaround_time_s: 240
+max_hold_s: 600
+cruise_speed_sigma: 0.03
+route_options: 3
+demand:
+  peak_rate_per_hour: 0.1
+  off_peak_rate_per_hour: 0.1
+  morning_peak_hour: 8.0
+  evening_peak_hour: 18.0
+  peak_width_h: 1.0
+  return_home_probability: 0.5
+wind:
+  speed_mps: 4.0
+  direction_deg: 270.0
+  gust_fraction: 0.2
+telemetry_noise:
+  position_m: 5.0
+  speed_mps: 0.5
+  dropout_rate: 0.0
+world:
+  separation: true
+  energy: true
+  pad_booking: true
+  arrival_metering: true
+  schedules: true
+  background_traffic: false
+schedule:
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:30:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:34:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:38:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:42:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:46:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:50:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:54:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:58:20"
+corridor_slowdowns:
+  - label: "demo-i4-lakeland-tampa-slowdown"
+    edges: ["wp-plant-city__wp-lakeland", "wp-i4-i75__wp-plant-city", "wp-downtown-tampa__wp-i4-i75"]
+    start_s: 0
+    end_s: 7200
+    speed_factor: 0.4
