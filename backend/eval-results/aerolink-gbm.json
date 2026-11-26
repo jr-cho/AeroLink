@@ -1,0 +1,460 @@
+{
+  "manifest": {
+    "model": "aerolink-gbm",
+    "seed": 42,
+    "sim_train_seeds": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "sim_test_seeds": [
+      101,
+      102
+    ],
+    "scenarios": [
+      "demo_congestion",
+      "fdot_high_peak",
+      "i4_corridor_rush",
+      "i4_peak",
+      "nominal_day",
+      "orlando_event_egress",
+      "sebring_race_weekend",
+      "slow_and_diverted",
+      "telemetry_dropout"
+    ],
+    "slowdowns": {
+      "kind": "SYNTHETIC randomized corridor slowdowns, about half of the runs (none otherwise), 1-3 consecutive edges of a path a flight of the run flew, factor 0.3-0.7, 1200-7200 s (training slowdowns last 20-120 min, random corridors, never the demo's), start in the first 40% of the run; the scenario files' own slowdowns are replaced; no draw shares an edge with the demo's corridor; train and held-out seeds both randomized",
+      "train_runs_with_slowdown": 26,
+      "train_runs": 54,
+      "held_out_runs_with_slowdown": 11,
+      "held_out_runs": 18
+    },
+    "real_days": {
+      "train": [
+        "2026-11-09",
+        "2026-11-10",
+        "2026-11-11",
+        "2026-11-12",
+        "2026-11-13",
+        "2026-11-14",
+        "2026-11-15",
+        "2026-11-16",
+        "2026-11-17",
+        "2026-11-18"
+      ],
+      "held_out": [
+        "2026-11-19",
+        "2026-11-20",
+        "2026-11-21",
+        "2026-11-22"
+      ]
+    },
+    "coverage_target": 0.8,
+    "samples": {
+      "position_fit_and_calibration": {
+        "30": 493303,
+        "60": 462624,
+        "120": 407500,
+        "300": 292835
+      },
+      "eta": 36909,
+      "eta_departure": 825,
+      "eta_departure_calibration": 165
+    },
+    "command": "cd backend && OMP_NUM_THREADS=1 uv run python -m aerolink.forecast.train_gbm --seed 42 --train-seeds 1 2 3 4 5 6 --test-seeds 101 102",
+    "run_env": "OMP_NUM_THREADS=1",
+    "libraries": {
+      "lightgbm": "4.7.0",
+      "mapie": "1.6.0",
+      "scikit-learn": "1.9.1",
+      "numpy": "2.5.5"
+    },
+    "sha256": "ed8230560b31eb2b0870e1bddd24da0a038c153f43a35e292f7db2cfb2c2b533"
+  },
+  "position_sim_held_out": {
+    "cv": [
+      {
+        "horizon_s": 30,
+        "n": 3000,
+        "fde_mean_m": 352.4,
+        "fde_median_m": 286.1,
+        "fde_p90_m": 637.9,
+        "ade_mean_m": 352.4,
+        "coverage_east": 0.059,
+        "coverage_north": 0.065,
+        "coverage_up": 0.771,
+        "coverage_horizontal": 0.005
+      },
+      {
+        "horizon_s": 60,
+        "n": 2918,
+        "fde_mean_m": 833.4,
+        "fde_median_m": 641.7,
+        "fde_p90_m": 1682.2,
+        "ade_mean_m": 590.9,
+        "coverage_east": 0.087,
+        "coverage_north": 0.093,
+        "coverage_up": 0.765,
+        "coverage_horizontal": 0.012
+      },
+      {
+        "horizon_s": 120,
+        "n": 2767,
+        "fde_mean_m": 2026.6,
+        "fde_median_m": 1566.1,
+        "fde_p90_m": 4127.6,
+        "ade_mean_m": 1062.7,
+        "coverage_east": 0.095,
+        "coverage_north": 0.099,
+        "coverage_up": 0.756,
+        "coverage_horizontal": 0.013
+      },
+      {
+        "horizon_s": 300,
+        "n": 2375,
+        "fde_mean_m": 6590.5,
+        "fde_median_m": 5318.8,
+        "fde_p90_m": 12990.2,
+        "ade_mean_m": 2424.6,
+        "coverage_east": 0.075,
+        "coverage_north": 0.075,
+        "coverage_up": 0.712,
+        "coverage_horizontal": 0.005
+      }
+    ],
+    "aerolink-gbm": [
+      {
+        "horizon_s": 30,
+        "n": 3000,
+        "fde_mean_m": 184.5,
+        "fde_median_m": 128.7,
+        "fde_p90_m": 383.3,
+        "ade_mean_m": 184.5,
+        "coverage_east": 0.875,
+        "coverage_north": 0.873,
+        "coverage_up": 0.951,
+        "coverage_horizontal": 0.798
+      },
+      {
+        "horizon_s": 60,
+        "n": 2918,
+        "fde_mean_m": 400.4,
+        "fde_median_m": 282.6,
+        "fde_p90_m": 860.7,
+        "ade_mean_m": 292.6,
+        "coverage_east": 0.881,
+        "coverage_north": 0.873,
+        "coverage_up": 0.973,
+        "coverage_horizontal": 0.795
+      },
+      {
+        "horizon_s": 120,
+        "n": 2767,
+        "fde_mean_m": 837.2,
+        "fde_median_m": 618.0,
+        "fde_p90_m": 1745.9,
+        "ade_mean_m": 474.9,
+        "coverage_east": 0.889,
+        "coverage_north": 0.878,
+        "coverage_up": 0.97,
+        "coverage_horizontal": 0.801
+      },
+      {
+        "horizon_s": 300,
+        "n": 2375,
+        "fde_mean_m": 2188.1,
+        "fde_median_m": 1630.8,
+        "fde_p90_m": 4602.0,
+        "ade_mean_m": 898.2,
+        "coverage_east": 0.888,
+        "coverage_north": 0.889,
+        "coverage_up": 0.883,
+        "coverage_horizontal": 0.805
+      }
+    ]
+  },
+  "position_real_held_out": {
+    "cv": [
+      {
+        "horizon_s": 30,
+        "n": 3000,
+        "fde_mean_m": 282.2,
+        "fde_median_m": 103.3,
+        "fde_p90_m": 896.0,
+        "ade_mean_m": 282.2,
+        "coverage_east": 0.24,
+        "coverage_north": 0.24,
+        "coverage_up": 0.434,
+        "coverage_horizontal": 0.109
+      },
+      {
+        "horizon_s": 60,
+        "n": 2774,
+        "fde_mean_m": 861.9,
+        "fde_median_m": 348.1,
+        "fde_p90_m": 2626.1,
+        "ade_mean_m": 571.6,
+        "coverage_east": 0.244,
+        "coverage_north": 0.253,
+        "coverage_up": 0.347,
+        "coverage_horizontal": 0.115
+      },
+      {
+        "horizon_s": 120,
+        "n": 2365,
+        "fde_mean_m": 2347.8,
+        "fde_median_m": 1208.4,
+        "fde_p90_m": 6326.6,
+        "ade_mean_m": 1155.8,
+        "coverage_east": 0.199,
+        "coverage_north": 0.208,
+        "coverage_up": 0.291,
+        "coverage_horizontal": 0.097
+      },
+      {
+        "horizon_s": 300,
+        "n": 1555,
+        "fde_mean_m": 8138.6,
+        "fde_median_m": 6840.5,
+        "fde_p90_m": 18132.5,
+        "ade_mean_m": 2869.2,
+        "coverage_east": 0.136,
+        "coverage_north": 0.14,
+        "coverage_up": 0.228,
+        "coverage_horizontal": 0.055
+      }
+    ],
+    "aerolink-gbm": [
+      {
+        "horizon_s": 30,
+        "n": 3000,
+        "fde_mean_m": 219.7,
+        "fde_median_m": 103.1,
+        "fde_p90_m": 601.2,
+        "ade_mean_m": 219.7,
+        "coverage_east": 0.861,
+        "coverage_north": 0.861,
+        "coverage_up": 0.836,
+        "coverage_horizontal": 0.782
+      },
+      {
+        "horizon_s": 60,
+        "n": 2774,
+        "fde_mean_m": 705.3,
+        "fde_median_m": 361.4,
+        "fde_p90_m": 1943.8,
+        "ade_mean_m": 461.9,
+        "coverage_east": 0.87,
+        "coverage_north": 0.877,
+        "coverage_up": 0.824,
+        "coverage_horizontal": 0.8
+      },
+      {
+        "horizon_s": 120,
+        "n": 2365,
+        "fde_mean_m": 1916.2,
+        "fde_median_m": 1218.1,
+        "fde_p90_m": 4733.7,
+        "ade_mean_m": 941.4,
+        "coverage_east": 0.876,
+        "coverage_north": 0.887,
+        "coverage_up": 0.799,
+        "coverage_horizontal": 0.8
+      },
+      {
+        "horizon_s": 300,
+        "n": 1555,
+        "fde_mean_m": 6392.0,
+        "fde_median_m": 4879.4,
+        "fde_p90_m": 14212.9,
+        "ade_mean_m": 2270.7,
+        "coverage_east": 0.873,
+        "coverage_north": 0.895,
+        "coverage_up": 0.814,
+        "coverage_horizontal": 0.794
+      }
+    ]
+  },
+  "position_calibration_coverage_sim_held_out": [
+    {
+      "horizon_s": 30,
+      "n": 14310,
+      "coverage_along": 0.799,
+      "coverage_cross": 0.797,
+      "coverage_up": 0.956
+    },
+    {
+      "horizon_s": 60,
+      "n": 13941,
+      "coverage_along": 0.801,
+      "coverage_cross": 0.796,
+      "coverage_up": 0.971
+    },
+    {
+      "horizon_s": 120,
+      "n": 13208,
+      "coverage_along": 0.797,
+      "coverage_cross": 0.793,
+      "coverage_up": 0.965
+    },
+    {
+      "horizon_s": 300,
+      "n": 11200,
+      "coverage_along": 0.796,
+      "coverage_cross": 0.807,
+      "coverage_up": 0.885
+    }
+  ],
+  "position_calibration_coverage_real_held_out": [
+    {
+      "horizon_s": 30,
+      "n": 50580,
+      "coverage_along": 0.793,
+      "coverage_cross": 0.805,
+      "coverage_up": 0.823
+    },
+    {
+      "horizon_s": 60,
+      "n": 46656,
+      "coverage_along": 0.798,
+      "coverage_cross": 0.809,
+      "coverage_up": 0.813
+    },
+    {
+      "horizon_s": 120,
+      "n": 39737,
+      "coverage_along": 0.793,
+      "coverage_cross": 0.8,
+      "coverage_up": 0.796
+    },
+    {
+      "horizon_s": 300,
+      "n": 26268,
+      "coverage_along": 0.784,
+      "coverage_cross": 0.778,
+      "coverage_up": 0.813
+    }
+  ],
+  "eta_sim_held_out": [
+    {
+      "horizon_max_min": 5,
+      "n": 2691,
+      "cv_mae_s": 45.9,
+      "gbm_mae_s": 19.1,
+      "cv_p90_error_s": 91.9,
+      "gbm_p90_error_s": 59.0,
+      "cv_coverage": 0.494,
+      "gbm_coverage": 0.747
+    },
+    {
+      "horizon_max_min": 10,
+      "n": 2466,
+      "cv_mae_s": 72.4,
+      "gbm_mae_s": 36.8,
+      "cv_p90_error_s": 153.1,
+      "gbm_p90_error_s": 88.6,
+      "cv_coverage": 0.374,
+      "gbm_coverage": 0.727
+    },
+    {
+      "horizon_max_min": 20,
+      "n": 4303,
+      "cv_mae_s": 105.3,
+      "gbm_mae_s": 71.0,
+      "cv_p90_error_s": 288.1,
+      "gbm_p90_error_s": 236.3,
+      "cv_coverage": 0.567,
+      "gbm_coverage": 0.718
+    },
+    {
+      "horizon_max_min": 30,
+      "n": 1932,
+      "cv_mae_s": 173.8,
+      "gbm_mae_s": 113.0,
+      "cv_p90_error_s": 402.2,
+      "gbm_p90_error_s": 345.9,
+      "cv_coverage": 0.427,
+      "gbm_coverage": 0.73
+    },
+    {
+      "horizon_max_min": 45,
+      "n": 585,
+      "cv_mae_s": 415.7,
+      "gbm_mae_s": 127.8,
+      "cv_p90_error_s": 1036.8,
+      "gbm_p90_error_s": 417.6,
+      "cv_coverage": 0.325,
+      "gbm_coverage": 0.72
+    }
+  ],
+  "eta_overall_sim_held_out": {
+    "n": 12057,
+    "cv_mean_error_s": 119.8,
+    "gbm_mean_error_s": 62.4,
+    "cv_p90_error_s": 284.9,
+    "gbm_p90_error_s": 195.3,
+    "cv_coverage": 0.473,
+    "gbm_coverage": 0.728
+  },
+  "eta_departure_sim_held_out": {
+    "n": 260,
+    "cv_mae_s": 190.3,
+    "gbm_mae_s": 139.4,
+    "cv_p90_error_s": 427.7,
+    "gbm_p90_error_s": 301.1,
+    "cv_coverage": 0.404,
+    "gbm_coverage": 0.742,
+    "share_after_p90": 0.169,
+    "median_signed_error_s": 15.2
+  },
+  "eta_by_slowdown_sim_held_out": {
+    "no_slowdown": {
+      "in_flight": {
+        "n": 8045,
+        "cv_mean_error_s": 84.5,
+        "gbm_mean_error_s": 22.8,
+        "cv_p90_error_s": 158.1,
+        "gbm_p90_error_s": 60.5,
+        "cv_coverage": 0.585,
+        "gbm_coverage": 0.817
+      },
+      "departure": {
+        "n": 184,
+        "cv_mae_s": 107.5,
+        "gbm_mae_s": 79.5,
+        "cv_p90_error_s": 229.0,
+        "gbm_p90_error_s": 166.5,
+        "cv_coverage": 0.522,
+        "gbm_coverage": 0.842,
+        "share_after_p90": 0.043,
+        "median_signed_error_s": -10.9
+      }
+    },
+    "slowdown": {
+      "in_flight": {
+        "n": 4012,
+        "cv_mean_error_s": 190.4,
+        "gbm_mean_error_s": 141.7,
+        "cv_p90_error_s": 457.6,
+        "gbm_p90_error_s": 377.7,
+        "cv_coverage": 0.25,
+        "gbm_coverage": 0.55
+      },
+      "departure": {
+        "n": 76,
+        "cv_mae_s": 390.7,
+        "gbm_mae_s": 284.4,
+        "cv_p90_error_s": 842.7,
+        "gbm_p90_error_s": 654.5,
+        "cv_coverage": 0.118,
+        "gbm_coverage": 0.5,
+        "share_after_p90": 0.474,
+        "median_signed_error_s": 211.6
+      }
+    }
+  },
+  "minutes": 12.0
+}

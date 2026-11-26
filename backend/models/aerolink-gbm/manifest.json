@@ -1,0 +1,75 @@
+{
+  "model": "aerolink-gbm",
+  "seed": 42,
+  "sim_train_seeds": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+  ],
+  "sim_test_seeds": [
+    101,
+    102
+  ],
+  "scenarios": [
+    "demo_congestion",
+    "fdot_high_peak",
+    "i4_corridor_rush",
+    "i4_peak",
+    "nominal_day",
+    "orlando_event_egress",
+    "sebring_race_weekend",
+    "slow_and_diverted",
+    "telemetry_dropout"
+  ],
+  "slowdowns": {
+    "kind": "SYNTHETIC randomized corridor slowdowns, about half of the runs (none otherwise), 1-3 consecutive edges of a path a flight of the run flew, factor 0.3-0.7, 1200-7200 s (training slowdowns last 20-120 min, random corridors, never the demo's), start in the first 40% of the run; the scenario files' own slowdowns are replaced; no draw shares an edge with the demo's corridor; train and held-out seeds both randomized",
+    "train_runs_with_slowdown": 26,
+    "train_runs": 54,
+    "held_out_runs_with_slowdown": 11,
+    "held_out_runs": 18
+  },
+  "real_days": {
+    "train": [
+      "2026-11-09",
+      "2026-11-10",
+      "2026-11-11",
+      "2026-11-12",
+      "2026-11-13",
+      "2026-11-14",
+      "2026-11-15",
+      "2026-11-16",
+      "2026-11-17",
+      "2026-11-18"
+    ],
+    "held_out": [
+      "2026-11-19",
+      "2026-11-20",
+      "2026-11-21",
+      "2026-11-22"
+    ]
+  },
+  "coverage_target": 0.8,
+  "samples": {
+    "position_fit_and_calibration": {
+      "30": 493303,
+      "60": 462624,
+      "120": 407500,
+      "300": 292835
+    },
+    "eta": 36909,
+    "eta_departure": 825,
+    "eta_departure_calibration": 165
+  },
+  "command": "cd backend && OMP_NUM_THREADS=1 uv run python -m aerolink.forecast.train_gbm --seed 42 --train-seeds 1 2 3 4 5 6 --test-seeds 101 102",
+  "run_env": "OMP_NUM_THREADS=1",
+  "libraries": {
+    "lightgbm": "4.7.0",
+    "mapie": "1.6.0",
+    "scikit-learn": "1.9.1",
+    "numpy": "2.5.5"
+  },
+  "sha256": "ed8230560b31eb2b0870e1bddd24da0a038c153f43a35e292f7db2cfb2c2b533"
+}
