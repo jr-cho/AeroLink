@@ -1,0 +1,51 @@
+{
+ "wp-auburndale": {
+  "25": "heavy/low",
+  "26": "moderate/heavy",
+  "32": "moderate/moderate",
+  "33": "moderate/moderate",
+  "34": "low/moderate",
+  "45": "moderate/low",
+  "46": "low/moderate"
+ },
+ "wp-bartow": {
+  "25": "low/moderate",
+  "46": "low/moderate"
+ },
+ "wp-i4-us27": {
+  "20": "moderate/low",
+  "21": "heavy/moderate",
+  "22": "heavy/heavy",
+  "23": "low/moderate",
+  "27": "moderate/low",
+  "28": "moderate/moderate",
+  "41": "moderate/moderate"
+ },
+ "wp-kissimmee": {
+  "22": "moderate/low",
+  "23": "low/moderate",
+  "27": "moderate/low",
+  "28": "low/moderate"
+ },
+ "wp-lakeland": {
+  "28": "moderate/low",
+  "29": "low/moderate",
+  "31": "moderate/low",
+  "32": "low/moderate",
+  "36": "moderate/moderate",
+  "39": "moderate/moderate",
+  "44": "moderate/low",
+  "45": "low/moderate",
+  "52": "moderate/low",
+  "53": "low/moderate"
+ },
+ "wp-orlando": {
+  "34": "moderate/moderate"
+ },
+ "wp-plant-city": {
+  "23": "moderate/low",
+  "24": "low/moderate",
+  "31": "moderate/low",
+  "32": "low/moderate"
+ }
+}

@@ -1,0 +1,233 @@
+{
+ "t_s": 1800.0,
+ "flights": [
+  {
+   "flight_id": "03759444-8f4e-43d0-81ea-a9ba6d3bfa76",
+   "path": [
+    "ev-orl",
+    "wp-orlando",
+    "wp-kissimmee",
+    "wp-i4-us27",
+    "wp-auburndale",
+    "wp-lakeland",
+    "ev-lal"
+   ],
+   "destination_node": "ev-lal",
+   "departure_time": 906.0,
+   "eta_by_node": {
+    "wp-orlando": 1003.383333,
+    "wp-kissimmee": 1409.416667,
+    "wp-i4-us27": 1753.316667,
+    "wp-auburndale": 2026.05,
+    "wp-lakeland": 2359.816667,
+    "ev-lal": 2568.216667
+   }
+  },
+  {
+   "flight_id": "0e06c1ee-5784-42d7-ae81-443a7d87a01a",
+   "path": [
+    "ev-parramore",
+    "wp-orlando",
+    "wp-kissimmee",
+    "wp-i4-us27",
+    "wp-auburndale",
+    "ev-suntrax"
+   ],
+   "destination_node": "ev-suntrax",
+   "departure_time": 910.0,
+   "eta_by_node": {
+    "wp-orlando": 923.483333,
+    "wp-kissimmee": 1329.516667,
+    "wp-i4-us27": 1673.416667,
+    "wp-auburndale": 1946.15,
+    "ev-suntrax": 2078.5
+   }
+  },
+  {
+   "flight_id": "19f350d5-f80e-47a6-af3f-8da65e3c6cb1",
+   "path": [
+    "ev-suntrax",
+    "wp-auburndale",
+    "wp-i4-us27",
+    "wp-kissimmee",
+    "wp-orlando",
+    "ev-orl"
+   ],
+   "destination_node": "ev-orl",
+   "departure_time": 900.0,
+   "eta_by_node": {
+    "wp-auburndale": 1032.35,
+    "wp-i4-us27": 1305.083333,
+    "wp-kissimmee": 1648.983333,
+    "wp-orlando": 2055.016667,
+    "ev-orl": 2152.4
+   }
+  },
+  {
+   "flight_id": "213dc7a2-0777-48b0-a91c-38e3669b764f",
+   "path": [
+    "ev-orl",
+    "wp-orlando",
+    "wp-kissimmee",
+    "wp-i4-us27",
+    "wp-auburndale",
+    "ev-suntrax"
+   ],
+   "destination_node": "ev-suntrax",
+   "departure_time": 663.0,
+   "eta_by_node": {
+    "wp-orlando": 740.906667,
+    "wp-kissimmee": 1065.733333,
+    "wp-i4-us27": 1340.853333,
+    "wp-auburndale": 1559.04,
+    "ev-suntrax": 1664.92
+   }
+  },
+  {
+   "flight_id": "2cc95b16-c7d3-407f-b0ca-9d458054ef42",
+   "path": [
+    "ev-orl",
+    "wp-orlando",
+    "wp-kissimmee",
+    "wp-i4-us27",
+    "wp-auburndale",
+    "ev-suntrax"
+   ],
+   "destination_node": "ev-suntrax",
+   "departure_time": 423.0,
+   "eta_by_node": {
+    "wp-orlando": 520.383333,
+    "wp-kissimmee": 926.416667,
+    "wp-i4-us27": 1270.316667,
+    "wp-auburndale": 1543.05,
+    "ev-suntrax": 1675.4
+   }
+  },
+  {
+   "flight_id": "2f2f003e-dee1-44db-9c06-74c97b877132",
+   "path": [
+    "ev-water-st",
+    "wp-downtown-tampa",
+    "wp-i4-i75",
+    "wp-plant-city",
+    "wp-lakeland",
+    "ev-lal"
+   ],
+   "destination_node": "ev-lal",
+   "departure_time": 1285.0,
+   "eta_by_node": {
+    "wp-downtown-tampa": 1317.333333,
+    "wp-i4-i75": 1531.8,
+    "wp-plant-city": 1883.583333,
+    "wp-lakeland": 2172.016667,
+    "ev-lal": 2380.416667
+   }
+  },
+  {
+   "flight_id": "36e85f20-908b-4a20-b33b-021b6b038357",
+   "path": [
+    "ev-sef",
+    "wp-sebring",
+    "wp-avon-park",
+    "wp-lake-wales",
+    "wp-bartow",
+    "wp-lakeland",
+    "ev-lal"
+   ],
+   "destination_node": "ev-lal",
+   "departure_time": 21.0,
+   "eta_by_node": {
+    "wp-sebring": 202.2,
+    "wp-avon-park": 490.183333,
+    "wp-lake-wales": 1085.85,
+    "wp-bartow": 1495.9,
+    "wp-lakeland": 1899.5,
+    "ev-lal": 2107.9
+   }
+  },
+  {
+   "flight_id": "6426be52-5783-4b22-9c7a-6d065d945313",
+   "path": [
+    "ev-sef",
+    "wp-sebring",
+    "wp-avon-park",
+    "wp-lake-wales",
+    "wp-bartow",
+    "wp-lakeland",
+    "ev-lal"
+   ],
+   "destination_node": "ev-lal",
+   "departure_time": 1282.0,
+   "eta_by_node": {
+    "wp-sebring": 1463.2,
+    "wp-avon-park": 1751.183333,
+    "wp-lake-wales": 2346.85,
+    "wp-bartow": 2756.9,
+    "wp-lakeland": 3160.5,
+    "ev-lal": 3368.9
+   }
+  },
+  {
+   "flight_id": "78ef2a9e-8d05-4f0f-8842-55d62f24d53a",
+   "path": [
+    "ev-orl",
+    "wp-orlando",
+    "wp-kissimmee",
+    "wp-i4-us27",
+    "wp-auburndale",
+    "ev-suntrax"
+   ],
+   "destination_node": "ev-suntrax",
+   "departure_time": 1620.0,
+   "eta_by_node": {
+    "wp-orlando": 1717.383333,
+    "wp-kissimmee": 2123.416667,
+    "wp-i4-us27": 2467.316667,
+    "wp-auburndale": 2740.05,
+    "ev-suntrax": 2872.4
+   }
+  },
+  {
+   "flight_id": "ecad75e3-a757-4997-a1e5-490368628e25",
+   "path": [
+    "ev-water-st",
+    "wp-downtown-tampa",
+    "wp-i4-i75",
+    "wp-plant-city",
+    "wp-lakeland",
+    "ev-lal"
+   ],
+   "destination_node": "ev-lal",
+   "departure_time": 825.0,
+   "eta_by_node": {
+    "wp-downtown-tampa": 857.333333,
+    "wp-i4-i75": 1071.8,
+    "wp-plant-city": 1423.583333,
+    "wp-lakeland": 1712.016667,
+    "ev-lal": 1920.416667
+   }
+  },
+  {
+   "flight_id": "fd314c31-d12c-4795-90e0-ccf1492314df",
+   "path": [
+    "ev-sef",
+    "wp-sebring",
+    "wp-avon-park",
+    "wp-lake-wales",
+    "wp-bartow",
+    "wp-lakeland",
+    "ev-lal"
+   ],
+   "destination_node": "ev-lal",
+   "departure_time": 809.0,
+   "eta_by_node": {
+    "wp-sebring": 990.2,
+    "wp-avon-park": 1278.183333,
+    "wp-lake-wales": 1873.85,
+    "wp-bartow": 2283.9,
+    "wp-lakeland": 2687.5,
+    "ev-lal": 2895.9
+   }
+  }
+ ]
+}
