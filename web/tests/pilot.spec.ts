@@ -1200,6 +1200,7 @@ test.describe("short screen with a reroute offer", () => {
       await page.waitForTimeout(900);
       const vp = page.viewportSize()!;
       const box = async (sel: string) => (await page.locator(sel).first().boundingBox())!;
+      for (const sel of ["#rr-ack", "#rr-unable"]) expect((await box(sel)).height, `${sel} is a tap target of at least 44 px`).toBeGreaterThanOrEqual(44);
       for (const sel of ["#rr-ack", "#rr-unable", "#rr-req", ".rr-sub", "#end-btn", "#proto-note", "#map-credit"]) {
         const b = await box(sel);
         expect(b, `${sel} has a box`).not.toBeNull();
@@ -1289,3 +1290,60 @@ for (const theme of ["day", "night"] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+// ---- QA run 8 fixes (pilot) -------------------------------------------------------------------------------------------
+test.describe("route options on a short screen", () => {
+  test.use({ viewport: { width: 932, height: 430 } });
+  test("the AI advisory is reachable and never covered; the notice and credit sit below the scroll area", async ({ page }) => {
+    await openHome(page);
+    await requestRoute(page, "SunTrax");
+    await expect(page.locator("#cards")).toBeVisible();
+    const adv = page.locator("#ai-advisory");
+    await adv.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    const covered = await page.evaluate(() => {
+      const a = document.querySelector("#ai-advisory") as HTMLElement;
+      const r = a.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { ok: !!hit && (hit === a || a.contains(hit)), inView: r.top >= 0 && r.bottom <= window.innerHeight };
+    });
+    expect(covered.inView, "the advisory is on screen").toBe(true);
+    expect(covered.ok, "nothing covers the advisory's centre").toBe(true);
+    // the scroll area ends above the pinned notice
+    const scrollBox = (await page.locator(".sheet-scroll").boundingBox())!;
+    const noteBox = (await page.locator("#proto-note").boundingBox())!;
+    const credBox = (await page.locator("#map-credit").boundingBox())!;
+    expect(scrollBox.y + scrollBox.height, "the scroll area ends above the notice").toBeLessThanOrEqual(noteBox.y + 1);
+    expect(noteBox.y + noteBox.height).toBeLessThanOrEqual(credBox.y + 1);
+    expect(credBox.y + credBox.height).toBeLessThanOrEqual(430);
+  });
+});
+
+test("the options screen marks the AI advisory with the sparkles icon alone (no AI word before it)", async ({ page }) => {
+  await openHome(page);
+  await requestRoute(page, "SunTrax");
+  await expect(page.locator("#cards")).toBeVisible();
+  await expect(page.locator("#ai-advisory")).toHaveText("AI advisory. Not a clearance. You are pilot in command.");
+  await expect(page.locator("#ai-advisory .ai-mark svg")).toHaveCount(1);
+});
+
+test("the status row uses the state answer's ADS-B age at once (no wait for a push)", async ({ page }) => {
+  await openHome(page, { adsbAgeS: 7 });
+  await page.click("#status-btn");
+  await expect(page.locator("#st-adsb")).toHaveText(/^Updated \d+ s ago\.$/);
+  await expect(page.locator("#st-adsb")).not.toContainText("Waiting");
+});
+
+test("a pushed traffic message with an older adsb_updated_at shows that age, not 0 s", async ({ page }) => {
+  const { m } = await openHome(page);
+  const [lon0, lat0] = nodes.get("ev-water-st").geometry.coordinates as [number, number];
+  const c = adsbCases(lon0, lat0);
+  m.adsb = [c.far];
+  const old = new Date(Date.now() - 40_000).toISOString();
+  m.push("traffic", { aircraft_id: DEVICE, forecast_time: new Date().toISOString(), aircraft: [], edges: [], adsb: [c.far], adsb_state: "ok", adsb_updated_at: old });
+  await page.click("#status-btn");
+  await expect.poll(async () => Number(/(\d+) s ago/.exec(await page.locator("#st-adsb").innerText())?.[1] ?? -1)).toBeGreaterThanOrEqual(40);
+  // a time in the future is never shown as newer than now
+  m.push("traffic", { aircraft_id: DEVICE, forecast_time: new Date().toISOString(), aircraft: [], edges: [], adsb: [c.far], adsb_state: "ok", adsb_updated_at: new Date(Date.now() + 60_000).toISOString() });
+  await expect.poll(async () => Number(/(\d+) s ago/.exec(await page.locator("#st-adsb").innerText())?.[1] ?? -1)).toBeLessThanOrEqual(5);
+});

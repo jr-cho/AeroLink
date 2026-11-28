@@ -110,6 +110,8 @@ class Pilot {
   private adsb: AdsbTarget[] = [];
   /** When the traffic message last carried ADS-B: an older state answer must not replace it. */
   private adsbAt = 0;
+  /** When the feed last answered (the server's `adsb_updated_at`, or the receive time if it sends none): what "Updated N s ago" counts from. */
+  private adsbFeedAt = 0;
   /** The ADS-B feed's state (U-API contract §10). */
   private adsbState: AdsbState = "ok";
   /** The AI identity and disclaimer (`/api/ai`), and the disclaimer version this unit's pilot has acknowledged. */
@@ -225,6 +227,9 @@ class Pilot {
       if (s.ai_ack_version !== undefined) this.aiAck = s.ai_ack_version;
       if (s.adsb_state !== undefined && askedAt >= this.adsbAt) this.adsbState = s.adsb_state; // same rule as the list below
       if (s.adsb && askedAt >= this.adsbAt) this.adsb = s.adsb; // an answer asked before the latest traffic message is older
+      // The state answer's own ADS-B time or age (when the server sends one) is used at once, so the status row does not wait for a push.
+      const stamp = typeof s.adsb_age_s === "number" ? Date.now() - s.adsb_age_s * 1000 : s.adsb_updated_at ? Date.parse(s.adsb_updated_at) : NaN;
+      if (Number.isFinite(stamp)) this.adsbFeedAt = Math.max(this.adsbFeedAt, Math.min(stamp, Date.now()));
     }
     this.lastSeen = s.last_seen;
     this.callsign = s.callsign ?? this.callsign;
@@ -280,7 +285,12 @@ class Pilot {
         break;
       case "traffic":
         this.traffic = m.payload;
-        if (m.payload.adsb || m.payload.adsb_state !== undefined) this.adsbAt = Date.now();
+        if (m.payload.adsb || m.payload.adsb_state !== undefined) {
+          this.adsbAt = Date.now(); // ordering against polls: when this message arrived
+          const fed = m.payload.adsb_updated_at ? Date.parse(m.payload.adsb_updated_at) : NaN;
+          // the feed's own time when sent (never newer than now), else the receive time
+          this.adsbFeedAt = Number.isFinite(fed) ? Math.max(this.adsbFeedAt, Math.min(fed, Date.now())) : Date.now();
+        }
         if (m.payload.adsb) this.adsb = m.payload.adsb;
         if (m.payload.adsb_state !== undefined) this.adsbState = m.payload.adsb_state;
         this.drawTraffic();
@@ -924,7 +934,12 @@ class Pilot {
     const hadFocus = document.activeElement?.id === "dest-search";
     clear(this.sheet);
     this.sheet.className = cls;
-    this.sheet.append(...next.childNodes);
+    // Off the nav screen the content scrolls in its own area and the notice and credit sit under it, so nothing ever scrolls beneath them.
+    const foot = this.flight ? null : next.querySelector(":scope .pilot-foot");
+    if (foot) {
+      foot.remove();
+      this.sheet.append(h("div", { class: "sheet-scroll" }, ...next.childNodes), foot);
+    } else this.sheet.append(...next.childNodes);
     if (hadFocus) this.sheet.querySelector<HTMLInputElement>("#dest-search")?.focus();
   }
 
@@ -1189,7 +1204,7 @@ class Pilot {
 
   /** The one persistent line under the route options and in the status sheet. */
   private aiAdvisory(): HTMLElement {
-    return h("p", { class: "ai-line muted", id: "ai-advisory" }, aiMark(), " AI advisory. Not a clearance. You are pilot in command.");
+    return h("p", { class: "ai-line muted", id: "ai-advisory" }, h("span", { class: "ai-mark" }, lucideIcon(Sparkles)), " AI advisory. Not a clearance. You are pilot in command.");
   }
 
   // ---- ATC reroute (U-API contract §2): the controller approves, the pilot decides ----------------------------------
@@ -1339,7 +1354,7 @@ class Pilot {
     const inRegion = f ? f.lon >= FOCUS_BOUNDS[0][0] && f.lon <= FOCUS_BOUNDS[1][0] && f.lat >= FOCUS_BOUNDS[0][1] && f.lat <= FOCUS_BOUNDS[1][1] : null;
     const age = this.latestResponse ? Math.max(0, Math.round((Date.now() - Date.parse(this.latestResponse.forecast_time)) / 1000)) : null;
     // A feed that is not "ok" never shows aircraft as current (U-API contract §10).
-    const adsb = this.adsbState !== "ok" ? "Traffic data unavailable" : this.adsbAt ? `Updated ${Math.max(0, Math.round((Date.now() - this.adsbAt) / 1000))} s ago.` : "Waiting for feed.";
+    const adsb = this.adsbState !== "ok" ? "Traffic data unavailable" : this.adsbFeedAt ? `Updated ${Math.max(0, Math.round((Date.now() - this.adsbFeedAt) / 1000))} s ago.` : "Waiting for feed.";
     return [
       ["st-online", "Unit", `${this.id}, ${this.online ? "Online" : "Offline"}`],
       ["st-adsb", "Internet ADS-B, delayed and advisory", adsb],

@@ -114,7 +114,7 @@
 .nav-next span { font-size: 17px; }
 .nav-bar { display: flex; gap: 8px; align-items: stretch; }
 /* End: red like CarPlay (user decision); armed = solid red "Tap to end". */
-.pilot .end-btn { flex: none; min-width: 84px; border: 0; border-radius: 16px; background: color-mix(in srgb, var(--danger) 14%, var(--solid)); color: var(--danger); font-size: 18px; font-weight: 700; padding: 0 18px; }
+.pilot .end-btn { flex: none; min-width: 84px; min-height: 44px; border: 0; border-radius: 16px; background: color-mix(in srgb, var(--danger) 14%, var(--solid)); color: var(--danger); font-size: 18px; font-weight: 700; padding: 0 18px; }
 .pilot .end-btn.armed { background: var(--danger); color: #fff; }
 .end-btn:disabled { opacity: 0.45; }
 .nav-strip { flex: 1; min-width: 0; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; border: 0; background: var(--soft); border-radius: 16px; padding: 10px 16px; min-height: 56px; text-align: left; }
@@ -230,8 +230,10 @@
 .sheet:not(.nav) .proto-note, .status-panel .proto-note { padding: 6px 0 2px; }
 .pilot-foot { display: flex; flex-direction: column; gap: 1px; pointer-events: none; }
 .pilot-foot .map-credit { position: static; background: none; padding: 0; max-width: none; text-align: center; font-size: 10px; pointer-events: auto; }
-/* In a scrolling sheet the notice and credit stay visible at its bottom edge (sticky), so a long list never pushes them out of sight. */
-.sheet:not(.nav) .pilot-foot { position: sticky; bottom: -14px; background: var(--solid); padding: 4px 0; margin-top: 4px; box-shadow: 0 -1px 0 var(--line); }
+/* Off the nav screen the sheet is a column: the content scrolls in .sheet-scroll and the notice and credit stay below it, never covered. */
+.sheet:not(.nav) { display: flex; flex-direction: column; overflow: hidden; }
+.sheet-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.sheet:not(.nav) > .pilot-foot { flex: none; padding: 4px 0 0; box-shadow: 0 -1px 0 var(--line); margin-top: 4px; }
 
 /* Short screens (a phone held sideways, about 430 px high) while a reroute card is open: the card stays whole (answers and the
    radio line never scroll away) and everything else gives way, so the guidance card becomes one compact line and
@@ -245,7 +247,7 @@
   .sheet.nav:has(#reroute) .rr-reason { font-size: 13px; }
   .sheet.nav:has(#reroute) .rr-req { font-size: 13px; line-height: 1.2; }
   .sheet.nav:has(#reroute) .rr-sub { font-size: 12px; line-height: 1.2; }
-  .sheet.nav:has(#reroute) .rr-actions .btn { min-height: 40px; font-size: 16px; }
+  .sheet.nav:has(#reroute) .rr-actions .btn { min-height: 44px; font-size: 16px; }
   .sheet.nav:has(#reroute) .nav-top .nav-main { padding: 6px 12px; gap: 8px; border-radius: 14px; }
   .sheet.nav:has(#reroute) .cue .ico svg { width: 20px !important; height: 20px !important; }
   .sheet.nav:has(#reroute) .nav-next { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }

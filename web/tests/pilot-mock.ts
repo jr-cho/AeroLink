@@ -36,6 +36,8 @@ export interface PilotMock {
   /** ADS-B aircraft near the unit (U-API contract §4), served in the state and the traffic message. */
   adsb: any[];
   /** The ADS-B feed state served with the device state and the traffic message (U-API contract §10). */
+  /** Age in seconds of the ADS-B data, as the state answer reports it (undefined: the server sends none). */
+  adsbAgeS?: number | null;
   adsbState: "ok" | "stale" | "down" | "rate_limited" | "disabled";
   /** The disclaimer version this unit has acknowledged (`ai_ack_version`); acknowledged by default so flows are not blocked. */
   aiAck: string | null;
@@ -109,7 +111,7 @@ export async function mockPilot(page: Page, init: Partial<PilotMock> = {}): Prom
     push(type, payload) { m.sock?.send(JSON.stringify({ type, payload })); },
     drop() { m.sock?.close({ code: 1006 }); m.sock = null; },
     stateBody() {
-      return { id: DEVICE, vehicle_type: m.vehicleType, demo: true, online: m.online, last_seen: iso(-1), latest_fix: fixAt(m.origin), current_flight: m.flight && m.atc.requirement !== "none" ? { ...m.flight, atc: { ...m.atc, action: m.atc.status === "done" ? "cleared" : null, by_role: m.atc.status === "done" ? "ATC" : null, at: null } } : m.flight, latest_route_response: null, pending_reroute: m.reroute?.status === "approved" ? m.reroute : null, ai_ack_version: m.aiAck, adsb: m.adsb, adsb_state: m.adsbState };
+      return { id: DEVICE, vehicle_type: m.vehicleType, demo: true, online: m.online, last_seen: iso(-1), latest_fix: fixAt(m.origin), current_flight: m.flight && m.atc.requirement !== "none" ? { ...m.flight, atc: { ...m.atc, action: m.atc.status === "done" ? "cleared" : null, by_role: m.atc.status === "done" ? "ATC" : null, at: null } } : m.flight, latest_route_response: null, pending_reroute: m.reroute?.status === "approved" ? m.reroute : null, ai_ack_version: m.aiAck, adsb: m.adsb, adsb_state: m.adsbState, adsb_age_s: m.adsbAgeS };
     },
     routes(dest, requestId, revision = 0, ids = 0) {
       const main = findPath(m.origin, dest)!;

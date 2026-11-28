@@ -112,6 +112,9 @@ export interface DeviceState {
   adsb?: AdsbTarget[];
   /** The ADS-B feed's state (U-API contract §10): anything but "ok" means no aircraft are shown as current. */
   adsb_state?: AdsbState;
+  /** How old the feed's latest data is, or when it was taken (not sent by the server yet; used as soon as it is). */
+  adsb_age_s?: number | null;
+  adsb_updated_at?: string | null;
 }
 
 export interface FlightStatus {
@@ -131,6 +134,8 @@ export interface PilotTraffic {
   edges: { edge: string; now: TrafficLevel; in_15_min: TrafficLevel; in_30_min: TrafficLevel }[];
   adsb?: AdsbTarget[];
   adsb_state?: AdsbState;
+  /** When the feed last answered (ISO), if the server says. */
+  adsb_updated_at?: string | null;
 }
 
 export type WsMessage =
