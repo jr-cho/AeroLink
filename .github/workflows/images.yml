@@ -1,7 +1,7 @@
 # Container images (PLAN E6.7). Builds aerolink-backend (also used by `sim`) and aerolink-caddy (web page baked in)
-# for linux/amd64 on every PR and push to main. Pushes only on main: to GHCR always, and to Google Artifact
+# for linux/amd64 on every PR and push to main. Pushes on main, or on a manual run (workflow_dispatch) from any branch: to GHCR always, and to Google Artifact
 # Registry too when the repository variables below are set. No deploy/CD here (the deployment method is a later decision).
-# Tags: <git sha> and `main`. The basemap is never baked in (compose mounts ./basemap).
+# Tags: <git sha> and the branch name (`main` on main). Guide: docs/IMAGES.md. The basemap is never baked in (compose mounts ./basemap).
 #
 # --- Pulling on the VM (GHCR; zero setup, images from a private repo are private) -----------------------
 #   docker login ghcr.io -u jr-cho          # password = a PAT with only `read:packages`
@@ -36,6 +36,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:   # Actions tab > Images > Run workflow: build AND push from any branch (tagged <sha> + <branch>)
 
 concurrency:
   group: images-${{ github.ref }}
@@ -59,7 +60,7 @@ jobs:
           - { name: backend, file: backend/Dockerfile }
           - { name: caddy, file: caddy/Dockerfile }
     env:
-      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      PUSH: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
       GAR_READY: ${{ vars.GCP_PROJECT_ID != '' && vars.GCP_REGION != '' && vars.GAR_REPOSITORY != '' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != '' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -71,13 +72,15 @@ jobs:
         id: meta
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"            # GHCR paths must be lowercase
+          # second tag: `main` on main, else the branch name made tag-safe (manual runs from a feature branch)
+          branch="${GITHUB_REF_NAME,,}"; branch="${branch//[^a-z0-9._-]/-}"
           tags="ghcr.io/${owner}/aerolink-${{ matrix.name }}:${GITHUB_SHA}
-          ghcr.io/${owner}/aerolink-${{ matrix.name }}:main"
+          ghcr.io/${owner}/aerolink-${{ matrix.name }}:${branch}"
           if [ "$PUSH" = "true" ] && [ "$GAR_READY" = "true" ]; then
             gar="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.GAR_REPOSITORY }}/aerolink-${{ matrix.name }}"
             tags="${tags}
           ${gar}:${GITHUB_SHA}
-          ${gar}:main"
+          ${gar}:${branch}"
           fi
           { echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
 
