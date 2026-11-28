@@ -125,4 +125,18 @@ def test_the_feed_state_travels_with_the_nearby_list():
     track = SimpleNamespace(last=SimpleNamespace(position=SimpleNamespace(lat=LAT, lon=LON, alt_msl_m=0.0)))
     service = SimpleNamespace(live=SimpleNamespace(tracks={"dev-001": track}))
     view = unit_adsb_view(SimpleNamespace(adsb=None, service=service), "dev-001")
-    assert view == {"adsb": [], "adsb_state": "disabled"}
+    assert view == {"adsb": [], "adsb_state": "disabled", "adsb_updated_at": None}
+
+
+def test_the_state_answer_says_when_the_feed_last_answered():
+    """The pilot status row can say "Updated N s ago" from the first state answer, not only after a push."""
+    track = SimpleNamespace(last=SimpleNamespace(position=SimpleNamespace(lat=LAT, lon=LON, alt_msl_m=0.0)))
+    service = SimpleNamespace(live=SimpleNamespace(tracks={"dev-001": track}))
+    feed = SimpleNamespace(
+        state=lambda: "ok",
+        snapshot=lambda: {"feed": {"state": "ok", "last_ok_at": "2026-11-28T12:00:00Z"}, "aircraft": []},
+    )
+    view = unit_adsb_view(SimpleNamespace(adsb=feed, service=service), "dev-001")
+    assert view["adsb_state"] == "ok" and view["adsb_updated_at"] == "2026-11-28T12:00:00Z"
+    never = AdsbFeed(AdsbSettings(enabled=True), clock=FakeClock())  # enabled but never answered
+    assert unit_adsb_view(SimpleNamespace(adsb=never, service=service), "dev-001")["adsb_updated_at"] is None

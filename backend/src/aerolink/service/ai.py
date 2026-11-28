@@ -92,8 +92,11 @@ def feed_state(app_state: Any) -> str:
 
 def unit_adsb_view(app_state: Any, aircraft_id: str) -> dict[str, Any]:
     """What a unit's pilot screens get from the feed: the nearby list and the feed state (so a screen can say
-    "Traffic data unavailable" instead of "None nearby")."""
-    return {"adsb": unit_adsb(app_state, aircraft_id), "adsb_state": feed_state(app_state)}
+    "Traffic data unavailable" instead of "None nearby"), plus when the feed last answered (``adsb_updated_at``,
+    ISO time or null) so the status row can say "Updated N s ago" from the first state answer."""
+    feed = getattr(app_state, "adsb", None)
+    updated = feed.snapshot()["feed"].get("last_ok_at") if feed is not None else None
+    return {"adsb": unit_adsb(app_state, aircraft_id), "adsb_state": feed_state(app_state), "adsb_updated_at": updated}
 
 
 def unit_adsb(app_state: Any, aircraft_id: str) -> list[dict[str, Any]]:
