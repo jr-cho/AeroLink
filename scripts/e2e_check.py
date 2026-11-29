@@ -37,7 +37,10 @@ import httpx
 
 REPO = Path(__file__).resolve().parents[1]
 BASE = os.environ.get("E2E_BASE", "https://localhost")
-UNIT = "dev-test"
+# The run's own unit, never the phone-demo unit (dev-test): provisioning re-registers a unit, which would end the
+# phone's session and invalidate its printed QR code. scripts/e2e.sh creates the broker login and exports the password.
+UNIT = os.environ.get("E2E_UNIT", "e2e-unit")
+CALLSIGN = os.environ.get("E2E_UNIT_CALLSIGN", "N998AL")
 PY = sys.executable
 FAKE_UNIT = REPO / "scripts" / "fake_unit.py"
 CA = REPO / "mosquitto" / "certs" / "ca.crt"
@@ -55,6 +58,36 @@ def env_key(name: str) -> str:
         if line.startswith(name + "="):
             return line.split("=", 1)[1].strip().strip("'\"")
     raise KeyError(name)
+
+
+def unit_password() -> str:
+    """The run unit's broker password (exported by e2e.sh); only the legacy dev-test unit falls back to .env."""
+    return os.environ.get("E2E_UNIT_PASSWORD") or env_key("MQTT_TEST_UNIT_PASSWORD")
+
+
+# U5: no Unicode symbols in anything a screen shows (the guard-test regex), plus " > " and "=".
+SYMBOLS = re.compile("[°±·×‐-―•…←-⇿─-➿⬀-⯿]| > |=")
+DISCLAIMER_VERSION = "2026-11-27"  # backend ai_api.DISCLAIMER_VERSION
+
+
+def walk_strings(x: Any):
+    """Every string value in a JSON document (keys are not text a screen shows)."""
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, dict):
+        for v in x.values():
+            yield from walk_strings(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from walk_strings(v)
+
+
+def psql(sql: str) -> str:
+    """One query on the stack's database (tuples only)."""
+    p = dc("exec", "-T", "postgres", "psql", "-U", "aerolink", "-d", "aerolink", "-At", "-c", sql, timeout=60)
+    if p.returncode:
+        raise RuntimeError(p.stderr[-300:])
+    return p.stdout.strip()
 
 
 def sh(
@@ -213,7 +246,7 @@ class Unit:
             cwd=REPO / "backend",
             stdout=self.log.open("w"),
             stderr=subprocess.STDOUT,
-            env={**os.environ, "MQTT_PASSWORD": env_key("MQTT_TEST_UNIT_PASSWORD")},
+            env={**os.environ, "MQTT_PASSWORD": unit_password()},
         )
 
     def stop(self) -> None:
@@ -244,7 +277,7 @@ def provision(vehicle_type: str = "passenger") -> str:
         UNIT,
         vehicle_type,
         "--callsign",
-        "N999AL",
+        CALLSIGN,
         "--demo",
         "--out-dir",
         "/tmp/labels",
@@ -259,6 +292,9 @@ def pair(code: str) -> httpx.Client:
     c = anon()
     r = c.post(f"/api/devices/{UNIT}/pair", json={"code": code})
     r.raise_for_status()
+    # Secure cookies are not sent back over plain http (E2E_BASE=http://localhost): carry the session cookie by hand
+    for name, value in r.cookies.items():
+        c.headers["Cookie"] = f"{name}={value}"
     return c
 
 
@@ -416,6 +452,116 @@ def run_pre() -> None:
             )
         )
         return ("PASS" if ok else "FAIL"), json.dumps(res), res
+
+    @check(
+        "3b",
+        "AI paths: /api/ai and /device open (no 401), disclaimer version 2026-11-27, texts without symbols; the overview is operator-only",
+    )
+    def _():
+        with anon() as c:
+            ai = c.get("/api/ai")
+            dev = c.get("/device")
+            ov = c.get("/api/ops/overview")
+        j = ai.json()
+        d = j["disclaimer"]
+        texts = [d.get("pilot", ""), d.get("ops", ""), d.get("text", "")] + [
+            v for m in j["models"] for v in (m["title"], m["what"], m["drives"])
+        ]
+        bad = [t[:60] for t in texts if SYMBOLS.search(t)]
+        ok = (
+            ai.status_code == 200
+            and dev.status_code == 200
+            and ov.status_code == 401
+            and d["version"] == DISCLAIMER_VERSION
+            and d.get("pilot")
+            and d.get("ops")
+            and len(j["models"]) >= 3
+            and not bad
+        )
+        return (
+            ("PASS" if ok else "FAIL"),
+            f"/api/ai {ai.status_code}, /device {dev.status_code}, /api/ops/overview without a login {ov.status_code}; disclaimer {d['version']}; symbols in AI texts: {bad or 'none'}",
+            {"disclaimer_keys": sorted(d), "models": [m["key"] for m in j["models"]]},
+        )
+
+    @check(
+        "3c",
+        "disclaimer acknowledgements are recorded with the version: the pilot's unit, the operator, and the simulated pilots",
+    )
+    def _():
+        psql(
+            f"delete from events where kind='ai_ack' and (aircraft_id='{UNIT}' or acked_by='{os.environ.get('E2E_OPS_USER', '')}')"
+        )
+        c = pair(provision())
+        before = device(c).get("ai_ack_version")
+        r = c.post(f"/api/devices/{UNIT}/ai-ack", json={"version": DISCLAIMER_VERSION})
+        after = device(c).get("ai_ack_version")
+        row = psql(
+            f"select (detail->>'version') || '|' || (detail->>'by') from events where kind='ai_ack' and aircraft_id='{UNIT}' order by id desc limit 1"
+        )
+        me0 = a.get("/api/auth/me").json().get("ai_ack_version")
+        r2 = a.post("/api/auth/ai-ack", json={"version": DISCLAIMER_VERSION})
+        me1 = a.get("/api/auth/me").json().get("ai_ack_version")
+        orow = psql(
+            f"select detail->>'version' from events where kind='ai_ack' and acked_by='{os.environ.get('E2E_OPS_USER', '')}' order by id desc limit 1"
+        )
+        sim = psql(
+            f"select count(*) from events where kind='ai_ack' and detail->>'by' like 'sim %' and detail->>'version'='{DISCLAIMER_VERSION}'"
+        )
+        ok = (
+            before is None
+            and r.status_code == 204
+            and after == DISCLAIMER_VERSION
+            and row == f"{DISCLAIMER_VERSION}|pilot {UNIT}"
+            and me0 is None
+            and r2.status_code == 204
+            and me1 == DISCLAIMER_VERSION
+            and orow == DISCLAIMER_VERSION
+            and int(sim or 0) > 0
+        )
+        return (
+            ("PASS" if ok else "FAIL"),
+            f"pilot: {before} -> {after}, record {row!r}; operator: {me0} -> {me1}, record {orow!r}; simulated pilots with a current-version record: {sim}",
+            {
+                "pilot": [before, r.status_code, after, row],
+                "operator": [me0, r2.status_code, me1, orow],
+                "sim_acks": sim,
+            },
+        )
+
+    @check("3d", "Ops AI overview API: loads (language model or template), plain text, per-flight overview never a 500")
+    def _():
+        j = a.get("/api/ops/overview")
+        body = j.json() if j.status_code == 200 else {}
+        routes = a.get("/api/ops/routes").json()
+        fl = a.get(f"/api/ops/flights/{routes[0]['flight_id']}/overview") if routes else None
+        texts = list(body.get("bullets", [])) + ([] if fl is None or fl.status_code != 200 else [str(fl.json())])
+        bad = [t[:60] for t in texts if SYMBOLS.search(t)]
+        ok = (
+            j.status_code == 200
+            and body.get("source") in ("llm", "template")
+            and isinstance(body.get("bullets"), list)
+            and not bad
+            and (fl is None or fl.status_code in (200, 404, 503))
+        )
+        return (
+            ("PASS" if ok else "FAIL"),
+            f"overview {j.status_code} source {body.get('source')} ({len(body.get('bullets', []))} bullets); flight overview {fl.status_code if fl is not None else 'no flight in a lull'}; symbols: {bad or 'none'}",
+            {"overview": body, "flight_overview": fl.status_code if fl is not None else None},
+        )
+
+    @check("3e", "plain text from the backend: a route plan's words carry no symbols")
+    def _():
+        r = a.post(
+            "/api/plan", json={"vehicle_type": "passenger", "origin_node": "ev-lal", "destination_node": "ev-orl"}
+        )
+        strings = [x for x in walk_strings(r.json()) if not re.fullmatch(r"[0-9TZ:.+\-]+", x)]
+        bad = [x[:80] for x in strings if SYMBOLS.search(x)]
+        return (
+            ("PASS" if r.status_code == 200 and strings and not bad else "FAIL"),
+            f"{len(strings)} text values scanned in /api/plan; symbols: {bad[:5] or 'none'}",
+            {"bad": bad},
+        )
 
     active_scenario(a, "nominal_day")
     time.sleep(20)
@@ -1021,6 +1167,14 @@ def run_post() -> None:
                 .get("status")
             )
             ev["ops_ok"] = a.get("/api/ops/routes").status_code == 200
+            # the pilot's screen while the feed is down: "Traffic data unavailable", no aircraft drawn as current (U-API 10)
+            pw = sh(
+                "npx playwright test -c tests/e2e/playwright.adsbdown.config.ts --reporter=line",
+                timeout=300,
+                cwd=REPO / "web",
+            )
+            (OUT / "logs" / "playwright-adsbdown.log").write_text(pw.stdout + pw.stderr)
+            ev["pilot_screen_rc"] = pw.returncode
         finally:
             dc("up", "-d", "--no-deps", "backend", timeout=300)
             wait_healthy(240)
@@ -1036,12 +1190,139 @@ def run_post() -> None:
 
         back = wait_for(restored, 90, 3)
         ev["restored_ok"] = bool(back)
-        ok = ev["feed"]["state"] == "down" and ev["state_ok"] and ev["plan_ok"] == "ok" and ev["ops_ok"] and back
+        ok = (
+            ev["feed"]["state"] == "down"
+            and ev["state_ok"]
+            and ev["plan_ok"] == "ok"
+            and ev["ops_ok"]
+            and ev.get("pilot_screen_rc") == 0
+            and back
+        )
         others = {k: v for k, v in ev["watchdogs"].items() if k != "adsb"}
         return (
             ("PASS" if ok else "FAIL"),
-            f"feed {ev['feed']['state']}; state/plan/ops still serve: {ev['state_ok']}/{ev['plan_ok']}/{ev['ops_ok']}; other watchdogs {others}; restored {bool(back)}",
+            f"feed {ev['feed']['state']}; state/plan/ops still serve: {ev['state_ok']}/{ev['plan_ok']}/{ev['ops_ok']}; pilot screen says 'Traffic data unavailable' (exit {ev.get('pilot_screen_rc')}); other watchdogs {others}; restored {bool(back)}",
             ev,
+        )
+
+    @check(
+        "19",
+        "reroute records of the whole run: requirement_change, current.atc, simulated tag, 180 s validity (watches; never forces)",
+    )
+    def _():
+        rows = a.get(
+            "/api/ops/reroutes", params={"status": "proposed,approved,acknowledged,unable,dismissed,expired"}
+        ).json()["reroutes"]
+        if not rows:
+            return (
+                "SKIP",
+                "NOT FIRED: no reroute proposal was made during this run (nothing is tuned to make one)",
+                {"n": 0},
+            )
+        bad: list[str] = []
+        by_status: dict[str, int] = {}
+        for r in rows:
+            by_status[r["status"]] = by_status.get(r["status"], 0) + 1
+            life = (datetime.fromisoformat(r["expires_at"]) - datetime.fromisoformat(r["created_at"])).total_seconds()
+            rc = r.get("requirement_change")
+            if "requirement_change" not in r or not r["current"].get("atc", {}).get("requirement"):
+                bad.append(f"{r['id']}: requirement_change / current.atc missing")
+            if rc and (
+                rc["from"] == rc["to"]
+                or rc["from"] != r["current"]["atc"]["requirement"]
+                or rc["to"] != r["proposed"]["atc"]["requirement"]
+            ):
+                bad.append(f"{r['id']}: requirement_change {rc} does not match current/proposed")
+            if not rc and r["current"]["atc"]["requirement"] != r["proposed"]["atc"]["requirement"]:
+                bad.append(f"{r['id']}: requirements differ but requirement_change is null")
+            if abs(life - 180) > 2 and r["status"] in ("proposed", "expired", "dismissed", "acknowledged", "unable"):
+                # an approval restarts the clock (expires_at is later), so only a never-approved row is exact
+                if r["approved_at"] is None:
+                    bad.append(f"{r['id']}: valid {life:.0f} s, not 180")
+            if r["simulated"] != (r["source"] == "sim"):
+                bad.append(f"{r['id']}: simulated flag wrong")
+            for e in r["events"]:
+                if e["kind"] in ("acknowledged", "unable"):
+                    sim = r["source"] == "sim"
+                    if bool(e.get("simulated")) != sim or (e["by"] == "simulated pilot") != sim:
+                        bad.append(f"{r['id']}: answer record {e}")
+            if SYMBOLS.search(r["reason"]):
+                bad.append(f"{r['id']}: symbol in the reason {r['reason'][:60]!r}")
+        with_change = sum(1 for r in rows if r.get("requirement_change"))
+        return (
+            ("PASS" if not bad else "FAIL"),
+            f"{len(rows)} reroutes ({by_status}), {with_change} with a requirement change; problems: {bad[:4] or 'none'}",
+            {"by_status": by_status, "problems": bad, "sample": rows[:2]},
+        )
+
+    a.close()
+
+
+# --- natural proposal and hooks-off check -------------------------------------------------------------------------
+def run_natural() -> None:
+    """The simulator runs demo_congestion (data only): the real engine proposes a reroute without any hook."""
+    a = admin()
+    started = datetime.now(UTC).isoformat()
+
+    @check(
+        "20",
+        "natural reroute proposal: demo_congestion makes the real engine propose a different route (no hook), within 6 min",
+    )
+    def _():
+        t0 = time.time()
+        found: dict[str, Any] | None = None
+        while time.time() - t0 < 360 and found is None:
+            rows = a.get(
+                "/api/ops/reroutes", params={"status": "proposed,approved,acknowledged,unable,dismissed,expired"}
+            ).json()["reroutes"]
+            found = next(
+                (
+                    r
+                    for r in rows
+                    if r["trigger"] != "test"
+                    and r["proposed"]["path"] != r["current"]["path"]
+                    and r["created_at"] >= started
+                ),
+                None,
+            )
+            if found is None:
+                time.sleep(5)
+        if found is None:
+            return "FAIL", "no natural proposal within 6 min on demo_congestion", {"waited_s": round(time.time() - t0)}
+        rc = found.get("requirement_change")
+        ok = (
+            found["source"] == "sim"
+            and found["simulated"] is True
+            and "requirement_change" in found
+            and (rc is None or (rc["from"] != rc["to"]))
+            and not SYMBOLS.search(found["reason"])
+        )
+        return (
+            ("PASS" if ok else "FAIL"),
+            f"{found['id']} ({found['callsign']}, trigger {found['trigger']}) after {time.time() - t0:.0f}s: {' > '.join(found['current']['path'])} -> {' > '.join(found['proposed']['path'])}; requirement_change {rc}; reason {found['reason'][:80]!r}",
+            found,
+        )
+
+    a.close()
+
+
+def run_final() -> None:
+    """The test hook is off again after the run (404) and the public paths are still open."""
+    a = admin()
+
+    @check(
+        "21",
+        "test hook is OFF after the run: POST /api/ops/test/propose-reroute/x is 404 (operator logged in); /device and /api/ai open",
+    )
+    def _():
+        r = a.post("/api/ops/test/propose-reroute/does-not-exist")
+        with anon() as c:
+            dev, ai = c.get("/device").status_code, c.get("/api/ai").status_code
+        ok = r.status_code == 404 and dev == 200 and ai == 200
+        return (
+            ("PASS" if ok else "FAIL"),
+            f"hook {r.status_code} (want 404), /device {dev}, /api/ai {ai}",
+            {"hook": r.status_code},
         )
 
     a.close()
@@ -1081,6 +1362,8 @@ def report() -> int:
             for spec in suite.get("specs", []):
                 res = [t["results"][-1] for t in spec["tests"] if t.get("results")]
                 st = "PASS" if res and all(r["status"] == "passed" for r in res) else "FAIL"
+                if res and all(r["status"] == "skipped" for r in res):
+                    st = "SKIP"  # a watch that saw nothing to drive (e.g. no reroute fired); shown, never counted as PASS
                 err = ""
                 if st == "FAIL" and res:
                     err = re.sub(r"\x1b\[[0-9;]*m", "", (res[-1].get("error", {}) or {}).get("message", ""))[
@@ -1102,8 +1385,10 @@ def report() -> int:
     lines = ["| id | result | check | detail |", "|---|---|---|---|"]
     for r in sorted(rows, key=lambda r: (re.sub(r"\D", "", r["id"].split("-")[0]) or "99").zfill(3) + r["id"]):
         lines.append(f"| {r['id']} | {r['status']} | {r['title']} | {r['detail'][:400].replace('|', '/')} |")
-    n_fail = sum(1 for r in rows if r["status"] != "PASS")
-    text = "\n".join(lines) + f"\n\n{len(rows) - n_fail}/{len(rows)} PASS, {n_fail} FAIL\n"
+    n_skip = sum(1 for r in rows if r["status"] == "SKIP")
+    n_fail = sum(1 for r in rows if r["status"] not in ("PASS", "SKIP"))
+    n_pass = len(rows) - n_fail - n_skip
+    text = "\n".join(lines) + f"\n\n{n_pass}/{len(rows)} PASS, {n_skip} SKIP, {n_fail} FAIL\n"
     (OUT / "RESULTS.md").write_text(text)
     print(text)
     _ = width
@@ -1114,7 +1399,7 @@ def main() -> int:
     global OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("phase", choices=["pre", "post", "suite", "report"])
+    ap.add_argument("phase", choices=["pre", "post", "natural", "final", "suite", "report"])
     a = ap.parse_args()
     OUT = Path(a.out).resolve()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -1123,7 +1408,7 @@ def main() -> int:
     if a.phase == "report":
         return report()
     RESULTS.extend(load_results())
-    {"pre": run_pre, "post": run_post, "suite": run_suite}[a.phase]()
+    {"pre": run_pre, "post": run_post, "natural": run_natural, "final": run_final, "suite": run_suite}[a.phase]()
     (OUT / "results.json").write_text(json.dumps(RESULTS, indent=2))
     return 0
 
