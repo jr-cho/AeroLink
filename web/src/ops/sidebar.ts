@@ -107,7 +107,7 @@ export function rerouteCard(o: Ops, act: Actions, rr: Reroute, full = false): HT
     /** Cut-off name, reason or route on a card: the whole card text in one small panel. */
     const openFull = () => showFullText(`${who} to ${nodeName(o.airspace, rr.destination)}`, [rr.reason, viaText(o, rr)]);
     card.append(
-      h("div", { class: "rr-title" }, aiMark(), cutText("rr-name", `${who} to ${shortenName(nodeName(o.airspace, rr.destination))}`, openFull, `${who} to ${nodeName(o.airspace, rr.destination)}`)),
+      h("div", { class: "rr-title" }, rr.trigger === "test" ? h("span", { class: "tag" }, "Test") : aiMark(), cutText("rr-name", `${who} to ${shortenName(nodeName(o.airspace, rr.destination))}`, openFull, `${who} to ${nodeName(o.airspace, rr.destination)}`)),
       h("p", { class: cls("rr-reason", full && "full"), title: rr.reason }, cutText("rr-reason-text", rr.reason, full ? null : openFull)),
       h("p", { class: cls("rr-via", full && "full"), title: viaText(o, rr) }, cutText("rr-via-text", viaText(o, rr), full ? null : openFull)),
       ...requirementLine(rr),

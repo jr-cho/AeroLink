@@ -1271,7 +1271,7 @@ class Pilot {
     const min = Math.max(1, Math.round(r.gain_s / 60));
     const answer = (a: "acknowledge" | "unable") => { this.root.querySelector("#detail-sheet")?.remove(); void this.answerReroute(a); };
     const parts: (Node | null)[] = [
-      h("p", { id: "detail-reason" }, aiMark(), " ", r.reason),
+      h("p", { id: "detail-reason" }, r.trigger === "test" ? "Test proposal: " : [aiMark(), " "], r.reason),
       h("p", { id: "detail-gain" }, r.gain_s > 0 ? `${min} min faster` : "New route"),
       r.requirement_change ? h("p", { id: "detail-req" }, `Changes your airspace requirement from ${REQ_LABEL[r.requirement_change.from]} to ${REQ_LABEL[r.requirement_change.to]}.`) : null,
       h("p", { class: "muted", id: "detail-sub" }, "Confirm with ATC by radio if your clearance changes"),
@@ -1315,7 +1315,7 @@ class Pilot {
     const min = Math.max(1, Math.round(r.gain_s / 60));
     // The reason is one line with an ellipsis and a chevron; a tap opens the details sheet with the full text.
     const reason = h("div", { class: "rr-reason muted", id: "rr-reason", role: "button", tabindex: "0", "aria-label": "Reroute details", title: r.reason, onclick: () => this.showRerouteDetails(r) },
-      h("span", { class: "rr-reason-text" }, aiMark(), " ", r.reason), lucideIcon(ChevronRight, "cut-chev"));
+      h("span", { class: "rr-reason-text" }, r.trigger === "test" ? "Test proposal: " : [aiMark(), " "], r.reason), lucideIcon(ChevronRight, "cut-chev"));
     return h("div", { class: "reroute", id: "reroute" },
       h("div", { class: "rr-head" }, h("strong", {}, "Ops reroute (advisory)")),
       h("div", { class: "rr-line" }, r.gain_s > 0 ? `${min} min faster` : "New route"),

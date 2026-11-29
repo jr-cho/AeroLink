@@ -294,7 +294,7 @@ export interface Reroute {
   destination: string;
   status: RerouteStatus;
   reason: string;
-  trigger: "faster" | "conflict" | "medical";
+  trigger: "faster" | "conflict" | "medical" | "test"; // "test": made by the test hook (AEROLINK_TEST_HOOKS), never by the AI
   gain_s: number;
   current: { path: string[]; waypoints: [number, number, number][]; eta_s: number; atc?: { requirement: string } };
   proposed: { route_id: string; path: string[]; waypoints: [number, number, number][]; eta_s: number; eta_window_s: [number, number]; segments: { from: string; to: string; eta_s: number; level: TrafficLevel }[]; atc: { requirement: string } };

@@ -49,7 +49,7 @@ export interface Reroute {
   destination: string;
   status: "proposed" | "approved" | "acknowledged" | "unable" | "dismissed" | "expired";
   reason: string;
-  trigger: "faster" | "conflict" | "medical";
+  trigger: "faster" | "conflict" | "medical" | "test"; // "test": made by the test hook (AEROLINK_TEST_HOOKS), never by the AI
   /** Seconds saved against the current route. */
   gain_s: number;
   current: { path: string[]; waypoints: number[][]; eta_s: number; atc?: { requirement: AtcRequirement } };

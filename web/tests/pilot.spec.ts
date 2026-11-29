@@ -1347,3 +1347,25 @@ test("a pushed traffic message with an older adsb_updated_at shows that age, not
   m.push("traffic", { aircraft_id: DEVICE, forecast_time: new Date().toISOString(), aircraft: [], edges: [], adsb: [c.far], adsb_state: "ok", adsb_updated_at: new Date(Date.now() + 60_000).toISOString() });
   await expect.poll(async () => Number(/(\d+) s ago/.exec(await page.locator("#st-adsb").innerText())?.[1] ?? -1)).toBeLessThanOrEqual(5);
 });
+
+test("a test reroute (trigger test) says 'Test proposal:' with no AI mark, on the card and in the details; a normal one keeps the AI mark", async ({ page }) => {
+  const { m } = await openHome(page);
+  await flyToSunTrax(page, m);
+  m.reroute = makeReroute(m, { trigger: "test" });
+  m.push("reroute", m.reroute);
+  await expect(page.locator("#reroute")).toBeVisible();
+  await expect(page.locator("#rr-reason")).toContainText("Test proposal:");
+  await expect(page.locator("#rr-reason .ai-mark")).toHaveCount(0);
+  await page.locator("#rr-reason").click();
+  await expect(page.locator("#detail-reason")).toContainText("Test proposal:");
+  await expect(page.locator("#detail-reason .ai-mark")).toHaveCount(0);
+  await page.click("#detail-close");
+  // a normal proposal keeps the AI mark in both places and never says "Test proposal"
+  m.reroute = makeReroute(m, { id: "rr_normal", trigger: "faster" });
+  m.push("reroute", m.reroute);
+  await expect(page.locator("#rr-reason .ai-mark")).toHaveCount(1);
+  await expect(page.locator("#rr-reason")).not.toContainText("Test proposal");
+  await page.locator("#rr-reason").click();
+  await expect(page.locator("#detail-reason .ai-mark")).toHaveCount(1);
+  await expect(page.locator("#detail-reason")).not.toContainText("Test proposal");
+});

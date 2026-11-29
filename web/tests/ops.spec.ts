@@ -1554,3 +1554,13 @@ test("review: the page title is AeroLink Ops (there is no visible header by desi
   await open(page);
   await expect(page).toHaveTitle("AeroLink Ops");
 });
+
+test("review: a test reroute shows a plain Test tag and no AI mark; a normal one keeps the AI mark", async ({ page }) => {
+  const { m } = await open(page);
+  m.push("reroute", m.addReroute("rr_t", "f-dev1", { trigger: "test" }));
+  m.push("reroute", m.addReroute("rr_n", "f-al02"));
+  await expect(rrCard(page, "rr_t")).toBeVisible();
+  await expect(rrCard(page, "rr_t").locator(".rr-title")).toContainText("Test");
+  await expect(rrCard(page, "rr_t").locator(".rr-title .ai-mark")).toHaveCount(0);
+  await expect(rrCard(page, "rr_n").locator(".rr-title .ai-mark")).toHaveCount(1);
+});
