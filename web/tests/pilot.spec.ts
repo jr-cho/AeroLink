@@ -1369,3 +1369,74 @@ test("a test reroute (trigger test) says 'Test proposal:' with no AI mark, on th
   await expect(page.locator("#detail-reason .ai-mark")).toHaveCount(1);
   await expect(page.locator("#detail-reason")).not.toContainText("Test proposal");
 });
+
+// ---- End must never be covered or pushed off screen while banners show (real-stack finding, atc.e2e [8e]) ---------------
+test("End stays on screen, on top and clickable with a plain click while the off-route and new-route banners and the clearance pill show", async ({ page }, ti) => {
+  const { m } = await openHome(page, { atc: { requirement: "clearance", airspaces: ["Tampa Class B"], status: "done" } });
+  await requestRoute(page, "SunTrax");
+  await page.locator("[data-go]").first().click();
+  await expect(page.locator("#flight-chip")).toHaveText("Planned");
+  const sel = m.requests.find((r) => r.path.endsWith("/route-selection"))!;
+  m.flight.status = "off_route";
+  m.push("flight-status", { aircraft_id: DEVICE, flight_id: m.flight.flight_id, status: "off_route", reason: "off", detected_by: "ai", timestamp: new Date().toISOString() });
+  m.push("route-response", m.routes(m.dest!, sel.body.request_id, 1, 6));
+  await expect(page.locator("#off-route")).toBeVisible();
+  await expect(page.locator("#faster")).toBeVisible();
+  await page.waitForTimeout(600);
+  const vp = page.viewportSize()!;
+  const geo = await page.evaluate(() => {
+    const e = document.querySelector("#end-btn") as HTMLElement;
+    const r = e.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const top = (document.querySelector(".nav-top") as HTMLElement).getBoundingClientRect();
+    return { r: { x: r.x, y: r.y, w: r.width, h: r.height }, topmost: !!hit && (hit === e || e.contains(hit)), fasterBottom: top.bottom, vh: window.innerHeight };
+  });
+  expect(geo.r.y, "End top is on screen").toBeGreaterThanOrEqual(0);
+  expect(geo.r.y + geo.r.h, `End bottom (${geo.r.y + geo.r.h}) is inside the ${vp.height} px viewport`).toBeLessThanOrEqual(vp.height);
+  expect(geo.topmost, "nothing covers End's centre").toBe(true);
+  expect(geo.fasterBottom, "the stack of banners and cards ends above the End bar").toBeLessThanOrEqual(geo.r.y);
+  await page.click("#end-btn", { timeout: 4000 }); // a plain click, never force and never a script click
+  await expect(page.locator("#end-btn")).toHaveClass(/armed/);
+});
+
+// ---- Same End checks at 393 x 659 with the real-stack conditions: a long destination name that wraps to two lines --------
+test.describe("portrait 393x659, long destination name", () => {
+  test.use({ viewport: { width: 393, height: 659 } });
+  for (const withReroute of [false, true]) {
+    test(`End stays on screen, on top and plainly clickable (${withReroute ? "with a reroute card on top" : "banners and clearance pill"})`, async ({ page }) => {
+      const { m } = await openHome(page, { atc: { requirement: "clearance", airspaces: ["Tampa Class B"], status: "done" } });
+      await requestRoute(page, "Lakeland");
+      await page.locator("[data-go]").first().click();
+      await expect(page.locator("#flight-chip")).toHaveText("Planned");
+      const sel = m.requests.find((r) => r.path.endsWith("/route-selection"))!;
+      m.flight.status = "off_route";
+      m.push("flight-status", { aircraft_id: DEVICE, flight_id: m.flight.flight_id, status: "off_route", reason: "off", detected_by: "ai", timestamp: new Date().toISOString() });
+      m.push("route-response", m.routes(m.dest!, sel.body.request_id, 1, 6));
+      await expect(page.locator("#off-route")).toBeVisible();
+      await expect(page.locator("#faster")).toBeVisible();
+      if (withReroute) {
+        m.reroute = makeReroute(m, { requirement_change: { from: "none", to: "clearance" } });
+        m.push("reroute", m.reroute);
+        await expect(page.locator("#reroute")).toBeVisible();
+      }
+      await page.waitForTimeout(600);
+      // the long name really wraps to two lines (a clamp), as in the real stack
+      const lines = await page.locator("#next-name").evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+      expect(lines, "the destination name wraps to more than one line").toBeGreaterThanOrEqual(2);
+      const vp = page.viewportSize()!;
+      const geo = await page.evaluate(() => {
+        const e = document.querySelector("#end-btn") as HTMLElement;
+        const r = e.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        const top = (document.querySelector(".nav-top") as HTMLElement).getBoundingClientRect();
+        return { y: r.y, bottom: r.bottom, topmost: !!hit && (hit === e || e.contains(hit)), stackBottom: top.bottom };
+      });
+      expect(geo.y).toBeGreaterThanOrEqual(0);
+      expect(geo.bottom, `End bottom (${geo.bottom}) is inside the ${vp.height} px viewport`).toBeLessThanOrEqual(vp.height);
+      expect(geo.topmost, "nothing covers End's centre").toBe(true);
+      expect(geo.stackBottom, "the stack above ends above the End bar").toBeLessThanOrEqual(geo.y);
+      await page.click("#end-btn", { timeout: 4000 }); // a plain click
+      await expect(page.locator("#end-btn")).toHaveClass(/armed/);
+    });
+  }
+});

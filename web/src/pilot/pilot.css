@@ -268,3 +268,7 @@
 .cut[data-full] { position: relative; cursor: pointer; padding-right: 1.2em; }
 .cut[data-full] > .cut-chev { position: absolute; right: 0; bottom: 0.2em; }
 #detail-sheet .ai-notice-card p { margin: 0; }
+/* Banners, the guidance card, the clearance pill and a reroute card all stack at the top: when they are taller than the space,
+   that stack scrolls inside its own area and the bottom bar (End) keeps its place, on screen and on top. */
+.sheet.nav:not(.ended) > .nav-top { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.sheet.nav:not(.ended) > .nav-bottom { flex: none; }
