@@ -52,6 +52,7 @@ OPEN = ("proposed", "approved")
 STATUSES = ("proposed", "approved", "acknowledged", "unable", "dismissed", "expired")
 SYSTEM = "aerolink"
 SIM_PILOT = "simulated pilot"  # who a simulated pilot's answer is recorded as (contract B)
+TEST_TRIGGER = "test"  # a proposal made by the test-only hook (AEROLINK_TEST_HOOKS=1), never by the AI
 ANSWERS = ("acknowledged", "unable")  # a pilot's accept / decline
 
 
@@ -182,9 +183,25 @@ def _remaining(path: list[str], from_node: str) -> list[str]:
     return path[path.index(from_node) :] if from_node in path else path
 
 
-def _route_end(route: Route) -> float:
-    """Predicted arrival at the destination incl. expected waits: the same basis as a flight's ETA window."""
-    return route.eta[-1].eta_p50.timestamp() + route.expected_wait_s
+def _route_end(route: Route, t0: float) -> float:
+    """Predicted arrival incl. expected waits, on the scorer's own basis (``est_time_s`` is ``eta_s - t0`` and
+    ``expected_wait_s`` its waits), so it compares like with like with ``_current_end``."""
+    return t0 + route.est_time_s + route.expected_wait_s
+
+
+def same_as_ahead(path: list[str], ahead: list[str]) -> bool:
+    """A proposal that flies exactly the stretch still ahead on the current route is not a reroute."""
+    return path == ahead
+
+
+def _conflict_ahead(ahead: list[str], node: str | None, edge: list[str] | None) -> bool:
+    """Whether the conflict's place (a node, or an edge of an opposing pair) is still on the stretch ahead. One
+    already behind the flight cannot be avoided by any route."""
+    if node is not None:
+        return node in ahead
+    if edge is not None:
+        return any({a, b} == set(edge) for a, b in zip(ahead, ahead[1:], strict=False))
+    return False
 
 
 def _avoids(path: list[str], node: str | None, edge: list[str] | None) -> bool:
@@ -196,13 +213,10 @@ def _avoids(path: list[str], node: str | None, edge: list[str] | None) -> bool:
     return False
 
 
-async def _current_end(svc: Service, row: dict[str, Any], from_node: str) -> float:
-    """The flight's predicted arrival on its current route (what ATC sees as its ETA)."""
-    st = svc.eta_state.get(row["flight_id"])
-    if st is not None:
-        return float(st["eta_p50"])
+async def _current_end(svc: Service, row: dict[str, Any], from_node: str, t0: float) -> float:
+    """The flight's predicted arrival on its current route from ``from_node``, estimated now by the same scorer, with
+    the same traffic and at the same moment as the options it is compared with (never a stored earlier estimate)."""
     others = [flight_plan(r) for r in svc.flights.values() if r["aircraft_id"] != row["aircraft_id"]]
-    t0 = svc.clock().timestamp()
     _, p50, _ = await asyncio.to_thread(
         svc.planner.predict_arrival, flight_plan(row), row["vehicle_type"], others, from_node, t0
     )
@@ -275,6 +289,8 @@ async def _log(svc: Service, row: dict[str, Any], status: str, by: str, note: st
     detail: dict[str, Any] = {"reroute_id": row["id"], "flight_id": row["flight_id"], "status": status, "by": by}
     if _simulated_answer(row, status):
         detail["simulated"] = True
+    if row.get("trigger") == TEST_TRIGGER:
+        detail["trigger"] = TEST_TRIGGER
     if note:
         detail["note"] = note
     audit.info("reroute %s (%s, %s) %s by %s%s", row["id"], row["flight_id"], row["aircraft_id"], status, by,
@@ -290,6 +306,8 @@ async def _transition(
     """Store one status change with its event-history entry, log it and push it to ATC."""
     now = svc.clock()
     entry: dict[str, Any] = {"at": now.isoformat(), "kind": status, "by": by}
+    if row.get("trigger") == TEST_TRIGGER:
+        entry["trigger"] = TEST_TRIGGER
     if _simulated_answer(row, status):
         entry["simulated"] = True
     if note:
@@ -332,12 +350,14 @@ async def _insert(
     if await _open_for(svc, flight["flight_id"]) is not None:
         return None
     now, t0 = svc.clock(), svc.clock().timestamp()
-    cur_end = await _current_end(svc, flight, from_node)
-    gain = cur_end - _route_end(route)
+    path = _route_path(from_node, route)
+    if same_as_ahead(path, _remaining(flight["path"], from_node)):
+        return None
+    cur_end = await _current_end(svc, flight, from_node, t0)
+    gain = cur_end - _route_end(route, t0)
     if gain < min_gain_s:
         return None
     plan = flight_plan(flight)
-    path = _route_path(from_node, route)
     legs = requirement_for_path(path, svc.atc_legs)
     last = route.eta[-1]
     row = {
@@ -375,7 +395,14 @@ async def _insert(
         "approved_by": None,
         "approved_at": None,
         "responded_at": None,
-        "events": [{"at": now.isoformat(), "kind": "proposed", "by": SYSTEM}],
+        "events": [
+            {
+                "at": now.isoformat(),
+                "kind": "proposed",
+                "by": SYSTEM,
+                **({"trigger": trigger} if trigger == TEST_TRIGGER else {}),
+            }
+        ],
     }
     await svc.store.add_reroute(row)
     await _log(svc, row, "proposed", SYSTEM)
@@ -389,13 +416,17 @@ async def from_suggestion(svc: Service, flight: dict[str, Any], resp: RouteRespo
     if flight["status"] != "active" or not resp.routes:
         return None
     trigger = "medical" if flight["vehicle_type"] == "medical" else "faster"
-    return await _insert(svc, flight, from_node, resp.routes[0], trigger=trigger, conflict=None, min_gain_s=1e-9)
+    ahead = _remaining(flight["path"], from_node)
+    best = next((r for r in resp.routes if not same_as_ahead(_route_path(from_node, r), ahead)), None)
+    if best is None:
+        return None  # the engine's best is the route already flown: nothing to propose
+    return await _insert(svc, flight, from_node, best, trigger=trigger, conflict=None, min_gain_s=1e-9)
 
 
 async def faster_gone(svc: Service, flight_id: str) -> None:
     """The engine no longer finds a better route for this flight: its open suggestion-based proposal is stale."""
     for row in await svc.store.reroutes_where(["proposed"], flight_id=flight_id):
-        if row["trigger"] != "conflict":
+        if row["trigger"] not in ("conflict", TEST_TRIGGER):  # a test proposal is not tied to the >=10 % rule
             await _expire(svc, row, "no longer better on predicted times")
 
 
@@ -425,11 +456,16 @@ async def _conflict_proposal(svc: Service, f: Flight, conflict: dict, t0: float)
     )
     if resp is None or resp.status != "ok":
         return None, "no_route_from_here"
-    cur_end = await _current_end(svc, row_flight, from_node)
+    ahead = _remaining(row_flight["path"], from_node)
+    node, edge = conflict.get("node"), conflict.get("edge")
+    if not _conflict_ahead(ahead, node, edge):
+        return None, "conflict_already_passed"  # nothing left to avoid on the stretch ahead
+    cur_end = await _current_end(svc, row_flight, from_node, t0)
     usable = [
         r for r in resp.routes
-        if _avoids(_route_path(from_node, r), conflict.get("node"), conflict.get("edge"))
-        and _route_end(r) <= cur_end
+        if _avoids(_route_path(from_node, r), node, edge)
+        and not same_as_ahead(_route_path(from_node, r), ahead)
+        and _route_end(r, t0) <= cur_end
     ]  # fmt: skip
     if not usable:
         return None, "no_route_avoids_it_no_later"
@@ -437,6 +473,53 @@ async def _conflict_proposal(svc: Service, f: Flight, conflict: dict, t0: float)
     trigger = "medical" if f.vehicle_type == "medical" else "conflict"
     row = await _insert(svc, row_flight, from_node, usable[0], trigger=trigger, conflict=conflict, min_gain_s=0.0)
     return (row, "proposed") if row is not None else (None, "already_proposed_or_not_faster")
+
+
+async def propose_for_test(svc: Service, flight_id: str) -> dict[str, Any]:
+    """Test-only: the real proposal path for one flight, minus the "congestion is high enough" gate.
+
+    Same engine (``planner.alternatives``), same builder (``_insert``), same Reroute as a natural proposal. The only
+    differences: the flight need not be congested or gain time, and the record is marked ``trigger: test``. The
+    alternative is a route the engine offered that differs from the flight's current one; none: 409.
+    """
+    flight = _flight_row(svc, flight_id)
+    if flight is None:
+        raise _err(404, "unknown_flight", "no such live flight")
+    if await _open_for(svc, flight_id) is not None:
+        raise _err(409, "already_proposed", "this flight already has an open proposal")
+    path = list(flight["path"])
+    if flight["status"] == "planned":
+        from_node = path[0]
+    else:
+        track = svc._fresh_track(flight["aircraft_id"])
+        if track is None:
+            raise _err(409, "no_fresh_fix", "the flight has no fresh position")
+        pos = track.last.position
+        from_node = svc.planner.next_node(path, pos.lat, pos.lon)
+    if from_node == flight["destination"]:
+        raise _err(409, "already_at_destination", "the flight is at its destination")
+    others = [flight_plan(r) for r in svc.flights.values() if r["aircraft_id"] != flight["aircraft_id"]]
+    t0 = svc.clock().timestamp()
+    resp = await asyncio.to_thread(
+        svc.planner.alternatives,
+        flight=flight_plan(flight),
+        aircraft_id=flight["aircraft_id"],
+        vehicle_type=cast(VehicleType, flight["vehicle_type"]),
+        from_node=from_node,
+        planned=others,
+        revision=await svc._next_revision(flight["request_id"]),
+        now=svc.clock(),
+    )
+    ahead = _remaining(path, from_node)
+    usable = [r for r in resp.routes if _route_path(from_node, r) != ahead] if resp and resp.status == "ok" else []
+    if not usable:
+        raise _err(409, "no_alternative", "the route engine offers no different route from here")
+    await svc._remember(cast(RouteResponse, resp).model_dump(mode="json"), from_node)  # the pilot can select it
+    best = min(usable, key=lambda r: _route_end(r, t0))
+    row = await _insert(svc, flight, from_node, best, trigger=TEST_TRIGGER, conflict=None, min_gain_s=float("-inf"))
+    if row is None:
+        raise _err(409, "already_proposed", "this flight already has an open proposal")
+    return row
 
 
 async def scan_conflicts(svc: Service) -> list[dict]:
@@ -621,3 +704,15 @@ async def approve_route(request: Request, rid: str, operator: str = Depends(requ
 @router.post("/api/ops/reroutes/{rid}/dismiss")
 async def dismiss_route(request: Request, rid: str, operator: str = Depends(require_operator)) -> dict[str, Any]:
     return await dismiss(request.app.state.service, rid, operator)
+
+
+# --- test-only hook: registered by create_app only when AEROLINK_TEST_HOOKS=1 --------------------------------------
+test_router = APIRouter()
+
+
+@test_router.post("/api/ops/test/propose-reroute/{flight_id}")
+async def propose_reroute_for_test(
+    request: Request, flight_id: str, operator: str = Depends(require_operator)
+) -> dict[str, Any]:
+    audit.warning("test hook: reroute proposal for %s requested by %s", flight_id, operator)
+    return await propose_for_test(request.app.state.service, flight_id)

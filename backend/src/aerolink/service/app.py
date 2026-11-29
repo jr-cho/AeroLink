@@ -26,6 +26,7 @@ from aerolink.service.ops import router as ops_router
 from aerolink.service.pilot import router as pilot_router
 from aerolink.service.planner import Planner
 from aerolink.service.reroute import router as reroute_router
+from aerolink.service.reroute import test_router as reroute_test_router
 from aerolink.service.settings import Settings
 from aerolink.service.store import Store
 from aerolink.service.watchdogs import Watchdogs
@@ -135,5 +136,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, mqt
     app.include_router(clearance_router)
     app.include_router(reroute_router)
     app.include_router(ai_router)
+    if settings.test_hooks:  # AEROLINK_TEST_HOOKS=1 only: otherwise the path does not exist (404, not in OpenAPI)
+        app.include_router(reroute_test_router)
     app.include_router(ops_overview.router)  # R1: /api/ops/overview and /api/ops/flights/{id}/overview
     return app

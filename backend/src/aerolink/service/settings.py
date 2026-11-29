@@ -43,6 +43,7 @@ class Settings:
     constraints_file: Path = REPO / "airspace" / "constraints-fl.geojson"
     llm_base_url: str = ""
     llm_model: str = ""
+    test_hooks: bool = False  # AEROLINK_TEST_HOOKS=1: test-only endpoints exist. Never in a demo or production.
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -80,4 +81,5 @@ class Settings:
             constraints_file=Path(e.get("CONSTRAINTS_FILE", str(d.constraints_file))),
             llm_base_url=e.get("LLM_BASE_URL", ""),
             llm_model=e.get("LLM_MODEL", ""),
+            test_hooks=e.get("AEROLINK_TEST_HOOKS", "") == "1",
         )

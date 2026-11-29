@@ -164,7 +164,7 @@ reroutes = sa.Table(
     sa.Column(
         "status", sa.String(12), nullable=False, index=True
     ),  # proposed|approved|acknowledged|unable|dismissed|expired
-    sa.Column("trigger", sa.String(12), nullable=False),  # faster | conflict | medical
+    sa.Column("trigger", sa.String(12), nullable=False),  # faster | conflict | medical | test (the test-only hook)
     sa.Column("reason", sa.String(400), nullable=False),
     sa.Column("gain_s", sa.Float, nullable=False),
     sa.Column("current", sa.JSON, nullable=False),

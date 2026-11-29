@@ -72,3 +72,4 @@ Copy these from the repo. None of them is baked into an image:
 - Images are `linux/amd64` only. An ARM server (for example, a Raspberry Pi) needs an arm64 build. Ask, and it can
   be added to CI.
 - Never expose Ollama, Postgres or port 8000 to the internet. Only Caddy (and MQTT for devices) face out.
+- `AEROLINK_TEST_HOOKS=1` adds `POST /api/ops/test/propose-reroute/{flight_id}` (operator login required; the proposal is marked `trigger: test`). It is for automated tests only: never set it in a demo or in production, and never put it in `compose.yaml` or `.env`.
