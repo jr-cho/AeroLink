@@ -39,6 +39,23 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def launch_mosquitto(conf: Path, port: int) -> subprocess.Popen:
+    """Start mosquitto with ``conf`` and wait until it listens; if it never does, fail with its own log."""
+    log = conf.with_suffix(".log")
+    with log.open("wb") as out:
+        proc = subprocess.Popen(["mosquitto", "-c", str(conf), "-v"], stdout=out, stderr=subprocess.STDOUT)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return proc
+        if proc.poll() is not None:
+            break
+        time.sleep(0.05)
+    proc.terminate()
+    pytest.fail(f"mosquitto did not listen on {port} (exit {proc.poll()}):\n{log.read_text(errors='replace')[-2000:]}")
+
+
 @pytest.fixture
 def broker(tmp_path: Path):
     port = free_port()
@@ -52,13 +69,7 @@ def broker(tmp_path: Path):
         f"listener {port} 127.0.0.1\n" + ("user root\n" if os.geteuid() == 0 else "")
         # Started as root, mosquitto drops to user "mosquitto", which can't read pytest's tmp dir.
     )
-    proc = subprocess.Popen(["mosquitto", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        with socket.socket() as s:
-            if s.connect_ex(("127.0.0.1", port)) == 0:
-                break
-        time.sleep(0.05)
+    proc = launch_mosquitto(conf, port)
     yield port
     proc.terminate()
     proc.wait(5)

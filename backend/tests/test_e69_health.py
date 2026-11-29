@@ -30,7 +30,7 @@ from test_e3_pilot_api import Env, Rig, env, rig  # noqa: F401
 from test_f1_followups import FakeMono, _classical_flight
 from test_g2_auth import operator_login
 from test_service import T0, Clock, make_service, telemetry
-from test_service_mqtt import USERS, free_port
+from test_service_mqtt import USERS, free_port, launch_mosquitto
 
 from aerolink.adsb_live import AdsbFeed, AdsbSettings
 from aerolink.contracts import Health
@@ -156,16 +156,7 @@ def start_broker(tmp_path: Path, port: int) -> subprocess.Popen:
         f"allow_anonymous false\npassword_file {passwd}\nacl_file {REPO / 'mosquitto' / 'acl'}\n"
         f"listener {port} 127.0.0.1\n" + ("user root\n" if os.geteuid() == 0 else "")
     )
-    proc = subprocess.Popen(["mosquitto", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.time() + 5
-    while time.time() < deadline:
-        import socket
-
-        with socket.socket() as s:
-            if s.connect_ex(("127.0.0.1", port)) == 0:
-                break
-        time.sleep(0.05)
-    return proc
+    return launch_mosquitto(conf, port)
 
 
 # --- unit status ------------------------------------------------------------------------------------------
