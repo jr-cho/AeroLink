@@ -44,7 +44,15 @@ jobs:
           uv run ruff format --check
 
       - name: Install Mosquitto (broker for the MQTT end-to-end tests) and libgomp1 (LightGBM's OpenMP runtime)
-        run: sudo apt-get update -q && sudo apt-get install -y -q mosquitto libgomp1
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q mosquitto libgomp1
+          # The test brokers read their config from pytest's tmp dir. If the host confines mosquitto (AppArmor),
+          # it can't open that file ("Unable to open config file"), so unload any mosquitto profile for the tests.
+          for p in /etc/apparmor.d/*mosquitto*; do [ -e "$p" ] && sudo apparmor_parser -R "$p" || true; done
+          # Diagnostics, cheap and kept: which binary runs and whether it can open a config in a temp dir.
+          which -a mosquitto; sudo aa-status 2>/dev/null | grep -i mosq || echo "no AppArmor profile loaded for mosquitto"
+          d=$(mktemp -d); printf 'listener 18999 127.0.0.1\nallow_anonymous true\n' > "$d/m.conf"
+          timeout 3 mosquitto -c "$d/m.conf" -v || true
 
       - name: Run tests (parallel)
         run: uv run pytest -m "not serial"
