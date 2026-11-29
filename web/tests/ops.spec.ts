@@ -20,15 +20,19 @@ async function contrast(page: Page, selector: string): Promise<number> {
     const lum = (r: number, g: number, b: number) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
     const cs = getComputedStyle(el);
     const [fr, fg, fb] = parse(cs.color);
-    let bgc = "rgba(0, 0, 0, 0)";
-    for (let n: Element | null = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (parse(b).length < 4 || parse(b)[3] > 0) { bgc = b; break; } }
-    const [br, bg, bb, ba = 1] = parse(bgc);
+    // every background layer from the element up to the first opaque one; a see-through stack is judged over white and black
+    const layers: number[][] = [];
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const c = parse(getComputedStyle(n).backgroundColor);
+      if (c.length >= 3 && (c.length < 4 || c[3] > 0)) { layers.push([c[0], c[1], c[2], c.length < 4 ? 1 : c[3]]); if (layers[layers.length - 1][3] >= 1) break; }
+    }
     const op = Number(cs.opacity); // an element's own opacity also fades its text toward the background
     return Math.min(...[255, 0].map((base) => {
-      const mix = (c: number) => c * ba + base * (1 - ba);
-      const bl = lum(mix(br), mix(bg), mix(bb));
+      let [br, bg, bb] = [base, base, base];
+      for (const [r, g, b2, a] of [...layers].reverse()) { br = r * a + br * (1 - a); bg = g * a + bg * (1 - a); bb = b2 * a + bb * (1 - a); }
+      const bl = lum(br, bg, bb);
       const t = (c: number, b: number) => c * op + b * (1 - op);
-      const fl = lum(t(fr, mix(br)), t(fg, mix(bg)), t(fb, mix(bb)));
+      const fl = lum(t(fr, br), t(fg, bg), t(fb, bb));
       const [hi, lo] = fl > bl ? [fl, bl] : [bl, fl];
       return (hi + 0.05) / (lo + 0.05);
     }));
@@ -1350,4 +1354,203 @@ test("cut-off text: a long name is cut with a chevron; clicking opens the full t
     await page.keyboard.press("Escape");
     await expect(page.locator("#fulltext")).toHaveCount(0);
   }
+});
+
+// ---- Review round (RQ2 round 3): contrast, gaps, the narrow Arrivals overlay, nested windows, records, overview errors ----
+for (const theme of ["light", "dark"] as const) {
+  test(`review: the alerts panel badges are readable in ${theme} (4.5:1)`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("aerolink.ops.appearance", t), theme);
+    await open(page);
+    await page.click("#bell-btn");
+    await expect(page.locator(".badge.b-warn").first()).toBeVisible();
+    for (const sel of [".badge.b-warn", ".badge.b-danger", ".badge.b-ok"]) {
+      if (!(await page.locator(sel).count())) continue;
+      const ratio = await contrast(page, sel);
+      console.log(`B3 contrast ${theme} alerts ${sel}: ${ratio.toFixed(2)}`);
+      expect(ratio, `${sel} (${theme})`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  test(`review: the AI footer and the legend pill have a clear gap at 1440x900 ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript((t) => localStorage.setItem("aerolink.ops.appearance", t), theme);
+    await open(page);
+    await expect(page.locator("#ai-legend")).toBeVisible();
+    const a = (await page.locator("#ai-footer").boundingBox())!;
+    const b = (await page.locator("#ai-legend").boundingBox())!;
+    const gap = Math.max(b.y - (a.y + a.height), a.y - (b.y + b.height), b.x - (a.x + a.width), a.x - (b.x + b.width));
+    expect(gap, "gap between the footer and the legend").toBeGreaterThanOrEqual(4);
+  });
+}
+
+test("review: the login button text is readable (4.5:1) in light and dark", async ({ page }) => {
+  await mockOps(page, { session: false });
+  for (const theme of ["light", "dark"]) {
+    await page.addInitScript((t) => localStorage.setItem("aerolink.ops.appearance", t), theme);
+    await page.goto("/login");
+    await expect(page.locator("#signin")).toBeVisible();
+    const ratio = await contrast(page, "#signin");
+    console.log(`B3 contrast ${theme} login button: ${ratio.toFixed(2)}`);
+    expect(ratio, `login button (${theme})`).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test("review: at 1180x820 the Arrivals overlay leaves the corner buttons and its own button reachable; the button, Esc and a map click close it", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  await open(page);
+  const reachable = (sel: string) => page.locator(sel).evaluate((el) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!top && (top === el || el.contains(top)); });
+  await page.click("#arr-btn");
+  await expect(page.locator(".arrivals")).toBeVisible();
+  for (const id of ["#bell-btn", "#status-btn", "#ai-btn", "#gear-btn", "#arr-btn"]) expect(await reachable(id), `${id} reachable`).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".arrivals")).toBeHidden();
+  await page.click("#arr-btn");
+  await expect(page.locator(".arrivals")).toBeVisible();
+  await page.mouse.click(600, 760); // empty map
+  await expect(page.locator(".arrivals")).toBeHidden();
+  await page.click("#arr-btn");
+  await page.click("#arr-btn"); // the button toggles it too
+  await expect(page.locator(".arrivals")).toBeHidden();
+  // with a flight popover open, the overlay does not hide it
+  await page.locator('.fl-row[data-flight="f-dev1"]').click();
+  await expect(page.locator("#flight-pop")).toBeVisible();
+  await page.click("#arr-btn");
+  const pop = (await page.locator("#flight-pop").boundingBox())!;
+  const top = await page.evaluate((p) => document.elementFromPoint(p.x + 20, p.y + 20)?.closest("#flight-pop") !== null, pop);
+  expect(top).toBe(true);
+  await page.screenshot({ path: `${SHOT}/b3-ops-1180x820-arrivals.png` });
+});
+
+test("review: a window nested inside a longer one keeps both callsigns visible", async ({ page }) => {
+  const { m } = await open(page);
+  const now = Date.now() / 1000;
+  const r = (flight_id: string, aircraft_id: string, p10: number, p50: number, p90: number) =>
+    ({ ...m.routes[0], flight_id, aircraft_id, callsign: undefined, destination: "ev-lal", eta_p10: now + p10, eta_p50: now + p50, eta_p90: now + p90, status: "active" });
+  m.routes.push(r("f-n22", "AL-22", 35 * 60, 45 * 60, 55 * 60), r("f-n05", "AL-05", 39 * 60, 40 * 60, 41 * 60));
+  await expect(tagOf(page, "f-n05")).toBeVisible({ timeout: 15_000 });
+  await expect(tagOf(page, "f-n22")).toBeVisible();
+  for (const id of ["f-n05", "f-n22"]) {
+    const uncovered = await tagOf(page, id).evaluate((el) => {
+      const range = document.createRange(); range.selectNodeContents(el);
+      const r = range.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return !!top && (top === el || el.contains(top));
+    });
+    expect(uncovered, `${id} callsign uncovered`).toBe(true);
+  }
+});
+
+test("review: at 400 px the sidebar ends before the corner column", async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  await mockOps(page, {});
+  await page.goto("/ops");
+  await expect(page.locator(".fl-row").first()).toBeVisible();
+  const side = (await page.locator("#flights-panel").boundingBox())!;
+  const corner = (await page.locator(".corner").boundingBox())!;
+  expect(side.x + side.width, "sidebar right edge").toBeLessThanOrEqual(corner.x);
+});
+
+test("review: the record of a proposal names the actor once", async ({ page }) => {
+  const { m } = await open(page);
+  m.push("reroute", m.addReroute("rr_rec", "f-dev1"));
+  await rrCard(page, "rr_rec").getByRole("button", { name: "Dismiss" }).click();
+  await page.locator('.fl-row[data-flight="f-dev1"]').click();
+  await page.click("#pop-details");
+  const text = (await page.locator('[data-record="rr_rec"]').textContent()) ?? "";
+  expect(text).toContain("Proposed by AeroLink AI");
+  expect(text).not.toMatch(/AeroLink AI,\s*AeroLink AI/);
+});
+
+test("review: an overview 500 keeps the card on screen unchanged; a 503 hides it; no card ever means nothing shown", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { m } = await open(page);
+  await expect(page.locator("#ai-overview")).toBeVisible();
+  const before = await page.locator("#ai-overview li").allTextContents();
+  const calls = () => m.requests.filter((r) => r.path === "/api/ops/overview").length;
+  m.overviewError = 500;
+  const n = calls();
+  await expect.poll(calls, { timeout: 25_000 }).toBeGreaterThan(n); // the next poll hit the 500
+  await page.waitForTimeout(500);
+  await expect(page.locator("#ai-overview")).toBeVisible();
+  expect(await page.locator("#ai-overview li").allTextContents()).toEqual(before);
+  await expect(page.locator("#ai-overview")).not.toContainText(/error|unavailable|failed/i);
+  m.overviewError = 503; // a cold start: hidden, as before
+  const n2 = calls();
+  await expect.poll(calls, { timeout: 25_000 }).toBeGreaterThan(n2);
+  await expect(page.locator("#ai-overview")).toHaveCount(0);
+});
+
+test("review: with an overview that has never loaded (500), nothing is shown", async ({ page }) => {
+  await open(page, { overviewError: 500 });
+  await page.waitForTimeout(1000);
+  await expect(page.locator("#ai-overview")).toHaveCount(0);
+});
+
+for (const theme of ["light", "dark"] as const) {
+  test(`review: at 1180x820 with the Arrivals overlay open the notice strip, the OpenStreetMap credit, the AI footer and the forecast chip stay whole and uncovered (${theme})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.addInitScript((t) => localStorage.setItem("aerolink.ops.appearance", t), theme);
+    await open(page);
+    await page.click("#arr-btn");
+    await expect(page.locator(".arrivals")).toBeVisible();
+    // each piece: inside the viewport, and the element at its left and right ends is the piece itself (nothing on top)
+    const pieces = [".attribution", '.attribution a:text-is("OpenStreetMap")', '.attribution a:text-is("Protomaps")', "#ai-footer", "#ai-chip", "#ai-legend"];
+    for (const sel of pieces) {
+      const res = await page.locator(sel).evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const hit = (x: number, y: number) => { const t = document.elementFromPoint(x, y); return !!t && (t === el || el.contains(t) || t.contains(el)); };
+        return { inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, left: hit(r.left + 2, r.top + r.height / 2), right: hit(r.right - 2, r.top + r.height / 2) };
+      });
+      expect(res, sel).toEqual({ inside: true, left: true, right: true });
+    }
+    await expect(page.locator(".attribution")).toContainText("Map data from OpenStreetMap and Protomaps");
+    await expect(page.locator("#ai-footer")).toContainText("Ops is not ATC.");
+    await page.screenshot({ path: `${SHOT}/b3-ops-1180x820-arrivals-${theme}.png` });
+  });
+}
+
+for (const [w, h, arr] of [[1180, 820, true], [1180, 820, false], [1440, 900, false]] as const) {
+  test(`review: the flight popover fits above the notice strip and scrolls inside at ${w}x${h}${arr ? " with the Arrivals overlay" : ""}`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: h });
+    await open(page);
+    await page.locator('.fl-row[data-flight="f-dev1"]').click();
+    await expect(page.locator("#flight-pop")).toBeVisible();
+    await expect(page.locator("#pop-ai")).toBeVisible(); // the flight overview text is there
+    if (arr) await page.click("#arr-btn");
+    const pop = page.locator("#flight-pop");
+    const box = (await pop.boundingBox())!;
+    const strip = (await page.locator(".attribution").boundingBox())!;
+    const foot = (await page.locator("#ai-footer").boundingBox())!;
+    expect(box.y, "top inside").toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height, "popover bottom at or above the strip").toBeLessThanOrEqual(strip.y);
+    expect(box.y + box.height, "popover bottom at or above the AI footer").toBeLessThanOrEqual(foot.y);
+    const osm = await page.locator('.attribution a:text-is("OpenStreetMap")').evaluate((el) => { const r = el.getBoundingClientRect(); const t = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return t === el || el.contains(t); });
+    expect(osm, "OpenStreetMap link not covered").toBe(true);
+    // the content scrolls inside it: scrolled to the end, the last line of the overview is inside the popover
+    await pop.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    const lastInside = await page.evaluate(() => {
+      const p = document.getElementById("flight-pop")!; const t = document.querySelector("#pop-ai .fp-text")!;
+      const a = p.getBoundingClientRect(), b = t.getBoundingClientRect();
+      return b.bottom <= a.bottom + 1;
+    });
+    expect(lastInside, "overview end reachable").toBe(true);
+    await page.screenshot({ path: `${SHOT}/b3-ops-popover-${w}x${h}${arr ? "-arrivals" : ""}.png` });
+  });
+}
+for (const theme of ["light", "dark"] as const) {
+  test(`review: 1180x820 popover shot with the Arrivals overlay, ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await page.addInitScript((t) => localStorage.setItem("aerolink.ops.appearance", t), theme);
+    await open(page);
+    await page.locator('.fl-row[data-flight="f-dev1"]').click();
+    await expect(page.locator("#pop-ai")).toBeVisible();
+    await page.click("#arr-btn");
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: `${SHOT}/b3-ops-1180x820-popover-${theme}.png` });
+  });
+}
+
+test("review: the page title is AeroLink Ops (there is no visible header by design)", async ({ page }) => {
+  await open(page);
+  await expect(page).toHaveTitle("AeroLink Ops");
 });

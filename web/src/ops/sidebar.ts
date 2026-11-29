@@ -129,7 +129,8 @@ export function rerouteCard(o: Ops, act: Actions, rr: Reroute, full = false): HT
 /** A record line; a simulated pilot's answer reads "Accepted by simulated pilot" and is not credited to a unit id. */
 function recordLabel(rr: Reroute, ev: RerouteEvent): string {
   if (isSim(rr) && (ev.kind === "acknowledged" || ev.kind === "unable")) return `${ev.kind === "acknowledged" ? "Accepted" : "Declined"} by simulated pilot`;
-  return `${EVENT_LABEL[ev.kind] ?? ev.kind}${ev.by ? `, ${ev.by}` : ""}`;
+  // "Proposed by AeroLink AI" already names the actor, so its `by` is not appended again
+  return `${EVENT_LABEL[ev.kind] ?? ev.kind}${ev.by && ev.kind !== "proposed" ? `, ${ev.by}` : ""}`;
 }
 
 /** The records of every reroute of one flight (its events with times and who did what), shown in the flight's detail. */

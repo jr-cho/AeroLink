@@ -88,6 +88,8 @@ export interface OpsMock {
   overviewOff: boolean;
   /** Answer `/api/ops/overview` 503 `overview_unavailable` (a cold-start failure, R-contract §11.3). */
   overviewUnavailable: boolean;
+  /** Answer the overview with this HTTP status (for example 500) instead of the card. */
+  overviewError: number | null;
   /** Answer `/api/ops/flights/{id}/overview` 503 `overview_unavailable` (R-contract §11.3). */
   flightOverviewUnavailable: boolean;
   /** Add a proposal for a flight (a passenger or medical route from the mock) and return it; it is not pushed by itself. */
@@ -129,6 +131,7 @@ export async function mockOps(page: Page, init: Partial<OpsMock> = {}): Promise<
     overview: overviewPayload(),
     overviewOff: false,
     overviewUnavailable: false,
+    overviewError: null,
     flightOverviewUnavailable: false,
     modelsVersion: 1,
     aiAck: "2026-11-27",
@@ -228,6 +231,7 @@ export async function mockOps(page: Page, init: Partial<OpsMock> = {}): Promise<
         text: `Arrives ${nameOf(r.destination)} around 7:42 to 7:49 PM. Its route crosses heavy traffic near Kissimmee at about 7:44 PM; the Lake Wales route avoids it.` });
     }
     if (path === "/api/ops/overview") {
+      if (m.overviewError) return json(route, { detail: "server error" }, m.overviewError);
       if (m.overviewUnavailable) return json(route, { error: "overview_unavailable" }, 503);
       return m.overviewOff ? json(route, { detail: "Not Found" }, 404) : json(route, m.overview);
     }

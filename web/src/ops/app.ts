@@ -14,6 +14,7 @@ import type { Method } from "../shared/types.ts";
 import { ops, openOpsSocket, type OpsMessage } from "./api.ts";
 import { addOpsLayers, type ConflictMark, type OpsLayers, type Sev } from "./maplayers.ts";
 import { alertsTab, conflictsTab, fleetTab, systemTab, type Actions, type Ops } from "./panels.ts";
+import { ApiError } from "../shared/api.ts";
 import { isUnauthorized, signOut, toLogin, watchExpiry, whoami, type Operator } from "./session.ts";
 import { flightsPanel, overviewAge, visibleReroutes } from "./sidebar.ts";
 import { createArrivals } from "./timeline.ts";
@@ -280,11 +281,13 @@ export async function mount(root: HTMLElement, who: Operator | null = null): Pro
   // the arrivals timeline (right column, R2 checkpoint 2); below 1280 px it opens over the map from the "Arrivals" button
   const arrivals = createArrivals(act);
   let arrivalsOpen = false;
-  const arrBtn = h("button", { type: "button", class: "round arr-btn", id: "arr-btn", "aria-pressed": "false", onclick: () => {
-    arrivalsOpen = !arrivalsOpen;
-    arrivals.el.classList.toggle("open", arrivalsOpen);
-    arrBtn.setAttribute("aria-pressed", String(arrivalsOpen));
-  } }, "Arrivals");
+  /** Below 1280 px the timeline is an overlay: the button, Esc and a click on the map all close it. */
+  function setArrivals(open: boolean): void {
+    arrivalsOpen = open;
+    arrivals.el.classList.toggle("open", open);
+    arrBtn.setAttribute("aria-pressed", String(open));
+  }
+  const arrBtn = h("button", { type: "button", class: "round arr-btn", id: "arr-btn", "aria-pressed": "false", onclick: () => setArrivals(!arrivalsOpen) }, "Arrivals");
   /** The right edge the map's fit must clear: the timeline column on wide screens, the corner buttons otherwise. */
   const padRight = () => (innerWidth >= 1600 ? 440 : innerWidth >= 1280 ? 400 : 80);
   const bellCount = h("span", { class: "badge-n", id: "bell-count", hidden: true });
@@ -345,7 +348,11 @@ export async function mount(root: HTMLElement, who: Operator | null = null): Pro
     const W = mapEl.clientWidth, H = mapEl.clientHeight;
     const maxLeft = W - (innerWidth >= 1600 ? 432 : innerWidth >= 1280 ? 392 : 16) - 260;
     pop.style.left = `${Math.min(Math.max(372, q.x + 18), Math.max(372, maxLeft))}px`;
-    pop.style.top = `${Math.min(Math.max(16, q.y - 40), Math.max(16, H - 200))}px`;
+    // always inside the viewport and above the legend, the AI footer and the notice strip: its height is capped and its content scrolls
+    const bottomLimit = H - 104;
+    const top = Math.max(16, Math.min(q.y - 40, bottomLimit - 260));
+    pop.style.top = `${top}px`;
+    pop.style.maxHeight = `${Math.max(120, bottomLimit - top)}px`;
   }
   map.on("move", placePop);
   addEventListener("resize", () => { arrivals.paint(o); placePop(); });
@@ -578,6 +585,7 @@ export async function mount(root: HTMLElement, who: Operator | null = null): Pro
 
   // ---- map clicks --------------------------------------------------------------------------------
   map.on("click", (e) => {
+    if (arrivalsOpen) setArrivals(false);
     const t = map.queryRenderedFeatures([[e.point.x - 10, e.point.y - 10], [e.point.x + 10, e.point.y + 10]], { layers: ["ops-traffic", "ops-ground"].filter((l) => map.getLayer(l)) })[0];
     if (t) {
       const r = o.routes.find((x) => x.aircraft_id === (t.properties as Record<string, string>).id);
@@ -593,6 +601,7 @@ export async function mount(root: HTMLElement, who: Operator | null = null): Pro
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (e.key !== "Escape" || tag === "INPUT" || tag === "SELECT") return;
     if (closeFullText()) return; // the full-text panel closes first
+    if (arrivalsOpen) { setArrivals(false); return; }
     // Esc closes the popover only; the selection stays (R-contract §6.4)
     if (ui.panel) { ui.panel = null; syncPanels(); } else if (o.popOpen && !o.detail) act.closePop();
   });
@@ -711,8 +720,9 @@ export async function mount(root: HTMLElement, who: Operator | null = null): Pro
       if (changed("overview", ov)) { o.overview = ov; side.render(); }
     } catch (e) {
       if (isUnauthorized(e)) toLogin(true);
-      // 404 (older backend) or 503 overview_unavailable (R-contract §11.3): hide the card, as if it never came
-      else if (o.overview) { o.overview = null; side.render(); }
+      // 404 (older backend) or 503 overview_unavailable (R-contract §11.3, a cold start): hide the card, as if it never came.
+      // Any other failure (a 500, a network error) keeps the card already on screen, unchanged and with no error text.
+      else if (e instanceof ApiError && (e.status === 404 || e.status === 503) && o.overview) { o.overview = null; side.render(); }
     }
   };
   void fetchOverview();

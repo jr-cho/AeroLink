@@ -29,15 +29,19 @@ async function contrast(page: Page, selector: string): Promise<number> {
     const lum = (r: number, g: number, b: number) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
     const cs = getComputedStyle(el);
     const [fr, fg, fb] = parse(cs.color);
-    let bgc = "rgba(0, 0, 0, 0)";
-    for (let n: Element | null = el; n; n = n.parentElement) { const b = getComputedStyle(n).backgroundColor; if (parse(b).length < 4 || parse(b)[3] > 0) { bgc = b; break; } }
-    const [br, bg, bb, ba = 1] = parse(bgc);
+    // every background layer from the element up to the first opaque one; a see-through stack is judged over white and black
+    const layers: number[][] = [];
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const c = parse(getComputedStyle(n).backgroundColor);
+      if (c.length >= 3 && (c.length < 4 || c[3] > 0)) { layers.push([c[0], c[1], c[2], c.length < 4 ? 1 : c[3]]); if (layers[layers.length - 1][3] >= 1) break; }
+    }
     const op = Number(cs.opacity); // an element's own opacity also fades its text toward the background
     return Math.min(...[255, 0].map((base) => {
-      const mix = (c: number) => c * ba + base * (1 - ba);
-      const bl = lum(mix(br), mix(bg), mix(bb));
+      let [br, bg, bb] = [base, base, base];
+      for (const [r, g, b2, a] of [...layers].reverse()) { br = r * a + br * (1 - a); bg = g * a + bg * (1 - a); bb = b2 * a + bb * (1 - a); }
+      const bl = lum(br, bg, bb);
       const t = (c: number, b: number) => c * op + b * (1 - op);
-      const fl = lum(t(fr, mix(br)), t(fg, mix(bg)), t(fb, mix(bb)));
+      const fl = lum(t(fr, br), t(fg, bg), t(fb, bb));
       const [hi, lo] = fl > bl ? [fl, bl] : [bl, fl];
       return (hi + 0.05) / (lo + 0.05);
     }));
@@ -411,5 +415,28 @@ test("U5 guard: no Unicode symbols on the map, the directions with a summary, an
     await page.locator(".tab", { hasText: new RegExp(`^${name}$`) }).evaluate((el) => (el as HTMLElement).click()); // a plain click can be covered by the alerts list
     await page.waitForTimeout(300);
     await expectNoSymbols(page, name);
+  }
+});
+
+// ---- Review round: web map text colours pass 4.5:1 ------------------------------------------------------------------
+test("review: traffic words, the method chip and the tab labels are readable (4.5:1)", async ({ page }) => {
+  await open(page);
+  await directions(page, "ev-water-st", "ev-orl");
+  const sels = [".route-card .chip[style*=\"color\"]", ".chip.method", ".tab", ".tab[aria-pressed=\"true\"]", ".chip.fastest", ".chip.recommended"];
+  for (const sel of sels) {
+    for (let i = 0; i < Math.min(await page.locator(sel).count(), 6); i++) {
+      const ratio = await contrast(page, `${sel} >> nth=${i}`);
+      console.log(`B3 contrast webmap ${sel} #${i}: ${ratio.toFixed(2)}`);
+      expect(ratio, `${sel} #${i}`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});
+
+test("review: the traffic word colours (all three levels) pass 4.5:1 on the chip fill", async () => {
+  const lum = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a: string, b: string) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  for (const [level, color] of Object.entries({ low: "#137333", moderate: "#8a5100", heavy: "#c5221f" })) {
+    console.log(`B3 contrast webmap traffic ${level}: ${ratio(color, "#f1f3f4").toFixed(2)}`);
+    expect(ratio(color, "#f1f3f4"), level).toBeGreaterThanOrEqual(4.5);
   }
 });

@@ -1,5 +1,5 @@
 /** The "Directions" card: vehicle type + origin + destination -> route options (POST /api/plan). */
-import { VEHICLE_COLOR, VEHICLE_LABEL, TRAFFIC_COLOR, TRAFFIC_LABEL } from "../shared/colors.ts";
+import { VEHICLE_COLOR, VEHICLE_LABEL, TRAFFIC_LABEL } from "../shared/colors.ts";
 import { api } from "../shared/api.ts";
 import { clear, h } from "../shared/dom.ts";
 import { fmtClock, fmtDistance, fmtDuration, fmtPct } from "../shared/format.ts";
@@ -16,6 +16,8 @@ interface Query {
   to: string;
 }
 
+/** Text colours for the traffic words: the map colours (amber 1.7:1 on white) are for lines and fills only. */
+const TRAFFIC_TEXT = { low: "#137333", moderate: "#8a5100", heavy: "#c5221f" } as const;
 export interface Directions {
   el: HTMLElement;
   /** Re-plan the open query (called after the method or forecaster changed). */
@@ -140,7 +142,7 @@ export function mountDirections(ctx: Ctx): Directions {
           badges?.fastest ? h("span", { class: "chip fastest" }, "Fastest") : null),
         h("span", { class: "rc-eta" }, `Arrive ${etaRange(r)} (10 to 90% range)`),
         h("span", { class: "rc-meta" },
-          h("span", { class: "chip", style: { color: TRAFFIC_COLOR[r.traffic] } }, `${TRAFFIC_LABEL[r.traffic]} traffic`),
+          h("span", { class: "chip", style: { color: TRAFFIC_TEXT[r.traffic] } }, `${TRAFFIC_LABEL[r.traffic]} traffic`),
           ` ${fmtDistance(r.distance_m)}`, r.expected_wait_s > 0 ? `, wait ${fmtDuration(r.expected_wait_s)}` : "", `, bunching risk ${fmtPct(r.bunching_risk)}`),
         h("span", { class: "rc-reason" }, r.reason)));
   }

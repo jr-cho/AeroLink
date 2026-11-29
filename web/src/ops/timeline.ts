@@ -181,6 +181,7 @@ export function createArrivals(act: Actions) {
       el.style.bottom = `${(t.lo * 100).toFixed(2)}%`;
       el.style.height = `${Math.max(0, (t.hi - t.lo) * 100).toFixed(2)}%`;
       el.style.left = `${off + 3}px`;
+      el.style.zIndex = String(1 + slot); // a window nested inside a longer one sits on top, so both callsigns stay readable
       el.style.width = `calc(100% - ${off + 6}px)`;
       const sig = `${t.ghost ? "g" : ""}${t.clipped ? "c" : ""}${t.label}`;
       if (el.dataset.sig !== sig) {

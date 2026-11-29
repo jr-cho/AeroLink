@@ -133,3 +133,6 @@ table.metrics td.delta.equal { color: var(--muted, #5f6368); }
 .seg:disabled, .controls select:disabled, .list-btn:disabled { opacity: .5; cursor: not-allowed; }
 .webmap:has(.controls .signin-note:not([hidden])) .dock { top: 124px; max-height: calc(100% - 198px); }
 .icon { vertical-align: -0.125em; }
+
+/* text colours that pass 4.5:1 on white and on the light chips (the shared blue 3.9:1 is for fills only) */
+.webmap { --accent: #1558c0; }

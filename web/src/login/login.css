@@ -13,5 +13,5 @@
 .login input:focus-visible, .login button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .login .error { min-height: 1.4em; margin: 12px 0 8px; color: var(--danger); font-size: 14px; }
 .login .notice { margin: -6px 0 6px; color: var(--amber); font-size: 14px; }
-.login .primary { width: 100%; font: inherit; font-weight: 600; color: #fff; background: var(--accent); border: 0; border-radius: 14px; padding: 13px; min-height: 48px; cursor: pointer; }
+.login .primary { width: 100%; font: inherit; font-weight: 600; color: #fff; background: #0060cc; border: 0; border-radius: 14px; padding: 13px; min-height: 48px; cursor: pointer; }
 .login .primary:disabled { opacity: .5; cursor: default; }
