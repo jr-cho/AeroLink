@@ -67,26 +67,30 @@ class Watchdogs:
         age = round((now - at).total_seconds(), 1) if at else round((now - self.started).total_seconds(), 1)
         warn, fail = 3 * every, 6 * every
         return _result(
-            "forecast", _by_age(age, warn, fail), age, f"warn > {warn:g} s, fail > {fail:g} s", "seconds since refresh"
+            "forecast",
+            _by_age(age, warn, fail),
+            age,
+            f"warn above {warn:g} s, fail above {fail:g} s",
+            "seconds since refresh",
         )
 
     def check_sim(self, now: datetime) -> dict[str, Any]:
         at = self.service.sim_heard_at
         if at is None:
-            return _result("simulator", "ok", None, f"fail > {SIM_FAIL_S:g} s", "no simulator has connected")
+            return _result("simulator", "ok", None, f"fail above {SIM_FAIL_S:g} s", "no simulator has connected")
         age = round((now - at).total_seconds(), 1)
         return _result(
             "simulator",
             _by_age(age, SIM_WARN_S, SIM_FAIL_S),
             age,
-            f"fail > {SIM_FAIL_S:g} s",
+            f"fail above {SIM_FAIL_S:g} s",
             "seconds since a sim message",
         )
 
     def check_adsb(self) -> dict[str, Any]:
         feed = self.adsb
         if feed is None or not feed.settings.enabled:
-            return _result("adsb", "ok", None, f"fail > {ADSB_FAIL_S:g} s", "live ADS-B disabled")
+            return _result("adsb", "ok", None, f"fail above {ADSB_FAIL_S:g} s", "live ADS-B disabled")
         if feed.last_ok is None and self._adsb_ref is None:
             self._adsb_ref = feed.clock()  # a feed that never worked is measured from when we first looked
         ref = feed.last_ok if feed.last_ok is not None else self._adsb_ref
@@ -97,7 +101,7 @@ class Watchdogs:
         if state == "ok" and age > fail:
             state = "fail"  # polling stopped without reporting a failure
         detail = f"feed {feed.state()}" + (f": {feed.error}" if feed.error else "")
-        return _result("adsb", state, age, f"fail > {fail:g} s without a good poll", detail)
+        return _result("adsb", state, age, f"fail above {fail:g} s without a good poll", detail)
 
     async def check_db(self) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -107,7 +111,7 @@ class Watchdogs:
             return _result("database", "fail", None, "write probe", f"{type(e).__name__}: {e}"[:200])
         took = round(time.perf_counter() - t0, 3)
         return _result(
-            "database", "warn" if took > DB_SLOW_S else "ok", took, f"warn > {DB_SLOW_S:g} s", "write probe seconds"
+            "database", "warn" if took > DB_SLOW_S else "ok", took, f"warn above {DB_SLOW_S:g} s", "write probe seconds"
         )
 
     def check_models(self) -> dict[str, Any]:
@@ -159,7 +163,7 @@ class Watchdogs:
         await self.service.events.record(
             "watchdog",
             severity=sev,
-            message=f"watchdog {r['name']} {old or 'start'} -> {r['state']}: {r['detail']}",
+            message=f"watchdog {r['name']} changed from {old or 'start'} to {r['state']}: {r['detail']}",
             detail={"name": r["name"], "from": old, "to": r["state"], "value": r["value"]},
         )
         if self.hub is not None:
