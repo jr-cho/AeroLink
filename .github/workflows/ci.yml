@@ -46,8 +46,11 @@ jobs:
       - name: Install Mosquitto (broker for the MQTT end-to-end tests) and libgomp1 (LightGBM's OpenMP runtime)
         run: sudo apt-get update -q && sudo apt-get install -y -q mosquitto libgomp1
 
-      - name: Run tests
-        run: uv run pytest
+      - name: Run tests (parallel)
+        run: uv run pytest -m "not serial"
+
+      - name: Run broker and timing tests (one at a time, on a quiet runner)
+        run: uv run pytest -m serial -n 0
 
       - name: Type-check
         run: uv run ty check

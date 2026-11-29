@@ -21,7 +21,10 @@ from aerolink.network import Network
 from aerolink.service.app import create_app
 from aerolink.service.settings import Settings
 
-pytestmark = pytest.mark.skipif(shutil.which("mosquitto") is None, reason="mosquitto not installed")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("mosquitto") is None, reason="mosquitto not installed"),
+    pytest.mark.serial,  # real broker + deadlines: run alone in CI
+]
 
 
 def test_last_will_reaches_screen_within_5s(broker: int, tmp_path: Path, fl_network: Network):  # noqa: F811

@@ -511,6 +511,7 @@ def test_eval_and_scenario_endpoints(tmp_path: Path):
 
 
 # --- ingest under load and plan latency ------------------------------------------------------------------
+@pytest.mark.serial  # timing test: run alone in CI
 def test_ingest_keeps_up_at_1hz_while_forecasts_run(tmp_path: Path, fl_network: Network, registry: ModelRegistry):
     """11 aircraft x 1 Hz for 60 simulated seconds, with plans and forecast refreshes running in worker threads."""
 

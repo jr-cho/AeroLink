@@ -49,6 +49,8 @@ dev = [
 testpaths = ["tests"]
 # Parallel by default (pytest-xdist); `-n 0` runs serially, e.g. for pdb.
 addopts = "-n auto"
+# Broker and timing tests run alone in CI (`-m serial -n 0`): under a busy parallel run they miss their deadlines.
+markers = ["serial: needs a quiet machine (real MQTT broker or timing); CI runs these after the parallel run, one at a time"]
 
 [tool.ruff]
 line-length = 120

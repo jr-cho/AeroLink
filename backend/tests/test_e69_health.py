@@ -123,6 +123,7 @@ def test_acl_lets_a_unit_write_only_its_own_health():
 
 
 @needs_broker
+@pytest.mark.serial  # real broker + deadlines: run alone in CI
 def test_broker_accepts_own_health_and_refuses_anothers(tmp_path: Path):
     port = free_port()
     proc = start_broker(tmp_path, port)
@@ -410,6 +411,7 @@ def test_forecast_database_and_model_watchdogs(tmp_path: Path, fl_network: Netwo
 
 
 @needs_broker
+@pytest.mark.serial  # real broker + deadlines: run alone in CI
 def test_mqtt_watchdog_fails_when_the_broker_stops_and_recovers(tmp_path: Path, fl_network: Network):
     async def go():
         port = free_port()
@@ -452,6 +454,7 @@ def test_mqtt_watchdog_fails_when_the_broker_stops_and_recovers(tmp_path: Path, 
 
 # --- silence watchdog against a real broker, with the fake unit script ------------------------------------------
 @needs_broker
+@pytest.mark.serial  # real broker + deadlines: run alone in CI
 def test_fake_unit_going_silent_without_disconnecting_is_offline_within_5s(tmp_path: Path, fl_network: Network):
     async def go():
         port = free_port()

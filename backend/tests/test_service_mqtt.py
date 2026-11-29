@@ -26,7 +26,10 @@ from aerolink.service.planner import Planner
 from aerolink.service.settings import REPO, Settings
 from aerolink.service.store import Store
 
-pytestmark = pytest.mark.skipif(shutil.which("mosquitto") is None, reason="mosquitto not installed")
+pytestmark = [
+    pytest.mark.skipif(shutil.which("mosquitto") is None, reason="mosquitto not installed"),
+    pytest.mark.serial,  # real broker + deadlines: run alone in CI
+]
 USERS = {"backend": "pw-backend", "sim": "pw-sim", "dev-001": "pw-dev-001", "dev-002": "pw-dev-002"}
 
 
