@@ -748,6 +748,26 @@ Real operator accounts instead of the shared basic-auth login for the AeroLink O
 - A pilot never types or changes a callsign
 - Wrong passwords never say which part was wrong
 
+### E6.16 Finish Round: Legal Review Fixes, Plain English, Real-Stack Check
+
+The fixes from the legal review, the user's "plain English, no symbols" rule, and a full check on the real stack.
+
+**Stories**
+- [x] Simulated pilots follow AeroLink's rules: they acknowledge the disclaimer, answer reroutes, and fly the ones they accept; their answers are tagged "simulated pilot"
+- [x] Reroute safeguards: a reroute is valid for 3 minutes; `requirement_change` and `current.atc` on every reroute; Ops and the pilot show "Airspace requirement changes from X to Y."
+- [x] The reroute engine proposes only real, different routes: a conflict must still be ahead, and the time gain compares both routes the same way
+- [x] `demo_congestion` scenario (synthetic): the real engine proposes a reroute for a medical flight within about 4 minutes
+- [x] Test-only trigger `POST /api/ops/test/propose-reroute/{flight_id}`, present only with `AEROLINK_TEST_HOOKS=1`; its reroutes are labelled "Test", never AI
+- [x] Plain English in every user-facing string; icons from Lucide (bundled); an automated no-symbols check on every screen and on backend text
+- [x] Contrast at least 4.5:1 for text; cut-off text opens the full text inside the app; 44 px tap targets on the pilot screen
+- [x] Pseudonymized adsb.lol data (real-data metrics unchanged); MIT licence with the ODbL data exception
+- [x] CI builds the Docker images (`docs/IMAGES.md`); broker and timing tests run on their own after the parallel run
+- [x] Real-stack end-to-end suite (`scripts/e2e.sh`): 42 checks, two clean runs in a row
+
+**Acceptance criteria**
+- `scripts/e2e.sh` passes 42 of 42 twice in a row, and leaves the test trigger off and the phone setup untouched
+- No visible text on any screen matches the no-symbols check
+
 ---
 
 ## M7: Unit Hardware Design
@@ -847,15 +867,21 @@ The unit's vehicle type is part of its identity (ARCHITECTURE §14.3).
 
 ## M9: Deploy and Demo
 
-**Goal:** The system running in the cloud and a rehearsed demo.
+**Goal:** The system running on a server (the owner's own, for now) and a rehearsed demo.
 **Exit criteria:** The demo script runs end to end on the deployed system with the unit and a paired phone in Lakeland.
 
 ### E9.1 Cloud Deployment
 
 **Stories**
-- [ ] Provision the GCP VM at the size measured in E4.2; open only ports 80, 443, 8883
-- [ ] Configure DNS, HTTPS, and MQTT TLS
-- [ ] Deploy with Compose and production secrets; upload the PMTiles file
+Decision (2026-11-28): host on the owner's own server instead of GCP for now. CI builds the images
+(`docs/IMAGES.md`); the owner deploys them. Cloudflare Tunnel provides HTTPS without open ports. Ollama stays private,
+and only the backend talks to it.
+
+- [ ] Deploy the CI images on the own server with Compose and production secrets; upload the PMTiles file
+- [ ] Cloudflare Tunnel to Caddy (`AEROLINK_DOMAIN=:80`, `AEROLINK_SITE=https://<hostname>`); DNS on Cloudflare
+- [ ] MQTT for units through the tunnel: MQTT over secure WebSockets on 443 (a Mosquitto WebSocket listener), or a direct 8883 path
+- [ ] Ollama reachable only from the backend, never public
+- [ ] Laptop-on-hotspot fallback for the demo (the whole stack on a laptop, unit and phone on the same hotspot)
 
 **Acceptance criteria**
 - The web map and MQTT broker are reachable; nothing else is exposed
@@ -863,7 +889,7 @@ The unit's vehicle type is part of its identity (ARCHITECTURE §14.3).
 ### E9.2 Operations
 
 **Stories**
-- [ ] Nightly database backups to Cloud Storage
+- [ ] Nightly database backups, stored off the server
 - [ ] Run one restore drill
 
 **Acceptance criteria**
