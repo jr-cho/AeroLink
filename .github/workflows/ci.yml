@@ -121,3 +121,46 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config -q
+
+  broker:
+    name: Broker (real config, TLS + WebSockets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install Mosquitto and uv
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q mosquitto mosquitto-clients
+          sudo systemctl stop mosquitto || true   # the package starts its own broker on :1883
+          for p in /etc/apparmor.d/*mosquitto*; do [ -e "$p" ] && sudo apparmor_parser -R "$p" || true; done
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          working-directory: backend
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install dependencies (broker-check.sh uses backend/.venv for the WebSocket client)
+        working-directory: backend
+        run: uv sync --locked
+
+      # Throwaway CA, certs and logins; then the repo's mosquitto.conf itself (container paths and ports remapped),
+      # so a typo in the TCP, TLS or WebSocket listener fails here and not on the server.
+      - name: Start the broker with mosquitto/mosquitto.conf
+        run: |
+          mosquitto/make-ca.sh
+          for u in backend sim dev-test; do mosquitto/add-device.sh "$u" "ci-$u-pw" >/dev/null; done
+          printf "MQTT_BACKEND_PASSWORD=ci-backend-pw\nMQTT_TEST_UNIT_ID=dev-test\nMQTT_TEST_UNIT_PASSWORD=ci-dev-test-pw\n" > .env
+          T="$RUNNER_TEMP/broker"; mkdir -p "$T"
+          sed -e "s#/mosquitto/config/#$PWD/mosquitto/#; s#/mosquitto/certs/#$PWD/mosquitto/certs/#; s#/mosquitto/data/#$T/#" \
+              -e 's/^listener 1883/listener 1883 127.0.0.1/' mosquitto/mosquitto.conf > "$T/m.conf"
+          mosquitto -c "$T/m.conf" > "$T/log" 2>&1 &
+          sleep 2
+          for port in 1883 8883 8884; do   # every listener must be up
+            (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null || { echo "nothing listening on $port"; cat "$T/log"; exit 1; }
+          done
+
+      - name: Broker ACL check over TLS and WebSockets
+        run: BROKER_PORT=8883 BROKER_WS_PORT=8884 BROKER_CA=mosquitto/certs/ca.crt scripts/broker-check.sh
+
+      - name: Broker log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/broker/log" || true

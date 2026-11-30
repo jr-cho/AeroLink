@@ -54,6 +54,28 @@ denied "unit cannot publish to the sim namespace" -u "$UNIT" -P "$UNIT_PW" -t "a
 denied "unit cannot publish on its own read-only topic" -u "$UNIT" -P "$UNIT_PW" -t "aerolink/aircraft/$UNIT/traffic" -m x
 allowed "backend can publish to a unit's route-response" -u backend -P "$BACKEND_PW" -t "aerolink/aircraft/$UNIT/route-response" -m '{}'
 
+# WebSocket listener (8884): mosquitto_pub cannot speak WebSockets, so use aiomqtt from the backend venv.
+# Only with BROKER_WS_PORT set (the TLS listener, so BROKER_CA too); same auth + ACL as the TCP listeners.
+if [[ -n ${BROKER_WS_PORT:-} ]]; then
+  ws() { WS_HOST="$HOST" WS_PORT="$BROKER_WS_PORT" WS_CA="${BROKER_CA:-}" WS_USER="$1" WS_PW="$2" WS_TOPIC="$3" \
+    backend/.venv/bin/python - <<'PY'
+import asyncio, os, ssl, aiomqtt
+from aiomqtt import ProtocolVersion
+async def main():
+    ca = os.environ["WS_CA"]
+    async with aiomqtt.Client(os.environ["WS_HOST"], int(os.environ["WS_PORT"]), transport="websockets", websocket_path="/mqtt",
+                              username=os.environ["WS_USER"] or None, password=os.environ["WS_PW"] or None,
+                              tls_context=ssl.create_default_context(cafile=ca) if ca else None,
+                              protocol=ProtocolVersion.V5, timeout=5) as c:
+        await c.publish(os.environ["WS_TOPIC"], b"{}", qos=1)
+asyncio.run(main())
+PY
+  }
+  check "WebSocket: anonymous is refused" 1 ws "" "" "aerolink/aircraft/$UNIT/telemetry"
+  check "WebSocket: wrong password is refused" 1 ws "$UNIT" wrong "aerolink/aircraft/$UNIT/telemetry"
+  check "WebSocket: unit publishes its own telemetry" 0 ws "$UNIT" "$UNIT_PW" "aerolink/aircraft/$UNIT/telemetry"
+fi
+
 # Cross-read: unit A subscribes to B's telemetry while backend publishes it; A must receive nothing.
 got="$(mosquitto_sub -h "$HOST" -p "$PORT" ${TLS[@]+"${TLS[@]}"} -u "$UNIT" -P "$UNIT_PW" -t "aerolink/aircraft/$OTHER/telemetry" -C 1 -W 3 2>/dev/null &
   sleep 1; pub -u backend -P "$BACKEND_PW" -t "aerolink/aircraft/$OTHER/telemetry" -m secret; wait)"

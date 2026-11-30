@@ -182,7 +182,7 @@ async def run(a: argparse.Namespace) -> None:
     unit = FakeUnit(a.id, points, a.vehicle_type, speed or a.speed, a.no_fix, a.weak_signal)
     topic = f"aerolink/{a.namespace}/{a.id}"
     tls = ssl.create_default_context(cafile=a.ca) if a.tls else None
-    port = a.port or (8883 if a.tls else 1883)
+    port = a.port or ((8884 if a.ws else 8883) if a.tls else 1883)
     will = aiomqtt.Will(f"{topic}/status", payload=b"offline", qos=1, retain=True)
     async with aiomqtt.Client(
         a.host,
@@ -192,6 +192,8 @@ async def run(a: argparse.Namespace) -> None:
         identifier=f"fake-{a.id}",
         will=will,
         tls_context=tls,
+        transport="websockets" if a.ws else "tcp",
+        websocket_path=a.wspath if a.ws else None,
         keepalive=5,
     ) as client:
         await client.publish(f"{topic}/status", b"online", qos=1, retain=True)
@@ -225,6 +227,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, help="default 1883, or 8883 with --tls")
     p.add_argument("--tls", action="store_true")
+    p.add_argument("--ws", action="store_true", help="MQTT over WebSockets (default port 8884 with --tls)")
+    p.add_argument("--wspath", default="/mqtt", help="WebSocket path")
     p.add_argument("--ca", help="CA certificate file for --tls")
     p.add_argument("--namespace", choices=["aircraft", "sim"], default="aircraft")
     p.add_argument("--vehicle-type", choices=["passenger", "medical"], default="passenger")
