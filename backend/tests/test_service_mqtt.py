@@ -235,14 +235,20 @@ def test_simulator_reports_plans_and_switches_scenario_over_the_broker(
 
 def test_device_flow_over_websockets(ws_broker: int):
     async def go():
-        ws = {"transport": "websockets", "websocket_path": "/mqtt"}
         with pytest.raises(aiomqtt.MqttCodeError):  # anonymous refused on this listener too
-            async with aiomqtt.Client("127.0.0.1", ws_broker, **ws):
+            async with aiomqtt.Client("127.0.0.1", ws_broker, transport="websockets", websocket_path="/mqtt"):
                 pass
         topic = "aerolink/aircraft/dev-001/telemetry"
 
         def client(user: str) -> aiomqtt.Client:
-            return aiomqtt.Client("127.0.0.1", ws_broker, username=user, password=USERS[user], **ws)
+            return aiomqtt.Client(
+                "127.0.0.1",
+                ws_broker,
+                username=user,
+                password=USERS[user],
+                transport="websockets",
+                websocket_path="/mqtt",
+            )
 
         async with client("backend") as be:
             await be.subscribe(topic, qos=1)
