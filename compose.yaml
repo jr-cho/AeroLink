@@ -13,6 +13,7 @@ services:
     restart: unless-stopped
     ports:
       - "8883:8883"            # devices: MQTT over TLS
+      - "8884:8884"            # MQTT over secure WebSockets (browsers, Cloudflare tunnel)
       - "127.0.0.1:1883:1883"  # internal listener, host loopback only (debugging)
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro

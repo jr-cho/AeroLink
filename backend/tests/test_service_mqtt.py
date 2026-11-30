@@ -75,6 +75,25 @@ def broker(tmp_path: Path):
     proc.wait(5)
 
 
+@pytest.fixture
+def ws_broker(tmp_path: Path):
+    """Like ``broker`` but with a plain WebSockets listener (the TLS variant is covered by broker-check.sh)."""
+    port = free_port()
+    passwd = tmp_path / "passwd"
+    passwd.touch()
+    for user, pw in USERS.items():
+        subprocess.run(["mosquitto_passwd", "-b", str(passwd), user, pw], check=True, capture_output=True)
+    conf = tmp_path / "mosquitto.conf"
+    conf.write_text(
+        f"allow_anonymous false\npassword_file {passwd}\nacl_file {REPO / 'mosquitto' / 'acl'}\n"
+        f"listener {port} 127.0.0.1\nprotocol websockets\n" + ("user root\n" if os.geteuid() == 0 else "")
+    )
+    proc = launch_mosquitto(conf, port)
+    yield port
+    proc.terminate()
+    proc.wait(5)
+
+
 async def next_message(client: aiomqtt.Client, timeout: float = 10.0) -> aiomqtt.Message:
     async with asyncio.timeout(timeout):
         async for m in client.messages:
@@ -210,5 +229,31 @@ def test_simulator_reports_plans_and_switches_scenario_over_the_broker(
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await store.close()
+
+    asyncio.run(go())
+
+
+def test_device_flow_over_websockets(ws_broker: int):
+    async def go():
+        with pytest.raises(aiomqtt.MqttCodeError):  # anonymous refused on this listener too
+            async with aiomqtt.Client("127.0.0.1", ws_broker, transport="websockets", websocket_path="/mqtt"):
+                pass
+        topic = "aerolink/aircraft/dev-001/telemetry"
+
+        def client(user: str) -> aiomqtt.Client:
+            return aiomqtt.Client(
+                "127.0.0.1",
+                ws_broker,
+                username=user,
+                password=USERS[user],
+                transport="websockets",
+                websocket_path="/mqtt",
+            )
+
+        async with client("backend") as be:
+            await be.subscribe(topic, qos=1)
+            async with client("dev-001") as dev:
+                await dev.publish(topic, b"hello", qos=1)
+            assert (await next_message(be)).payload == b"hello"
 
     asyncio.run(go())
