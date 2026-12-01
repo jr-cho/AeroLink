@@ -1,7 +1,8 @@
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type Plugin } from "vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vitest/config";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BASEMAP_DIR = resolve(here, "../basemap");
@@ -45,12 +46,19 @@ const backend = "http://localhost:8000";
 const proxy = {
   "/api": { target: backend, changeOrigin: true },
   "/healthz": { target: backend, changeOrigin: true },
+  "/readyz": { target: backend, changeOrigin: true },
   "/ws": { target: backend.replace("http", "ws"), ws: true },
 };
 
 export default defineConfig({
-  plugins: [basemapPlugin()],
-  server: { proxy },
+  plugins: [react(), basemapPlugin()],
+  server: { port: 5173, proxy },
   preview: { proxy },
   build: { chunkSizeWarningLimit: 1500 },
+  test: {
+    environment: "jsdom",
+    include: ["src/**/*.test.{ts,tsx}"],
+    css: false,
+    restoreMocks: true,
+  },
 });

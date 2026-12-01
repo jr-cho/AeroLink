@@ -1,206 +1,309 @@
-/** Pilot-screen mock: the device API and the WebSocket of `service/pilot.py`, driven by the test. */
+/**
+ * Mock backend for the Pilot view: every pilot endpoint (EPIC-04's API table) plus a mock `/ws/pilot` socket that sends
+ * `{type, payload}` envelopes. Texts and ids are test fixtures only; no credential exists anywhere in this file.
+ */
+import { resolve } from "node:path";
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
-import { findPath, geometry, length, lines, mockApi, nodes } from "./mock.ts";
+import type { Flight, FlightResult, LiveAircraft, PilotSnapshot, RouteOption, RouteResponse, SegmentCongestion, TrafficLevel } from "../src/api/types.ts";
+import { NETWORK } from "./mock/backend.ts";
+import { DISCLAIMER, DISCLAIMER_VERSION, type Disclaimer, type PilotMe } from "./mock/shapes.ts";
 
-export const DEVICE = "dev-001";
-export const CODE = "K7QF-2XM4TB";
-const UUID = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const iso = (s: number) => new Date(Date.now() + s * 1000).toISOString();
+export const PILOT_SHOTS = resolve(import.meta.dirname, "../../.work/e2e-results/EPIC-07");
 
-export const DISCLAIMER_VERSION = "2026-11-27";
-export const PILOT_DISCLAIMER = "AeroLink is a prototype and is advisory only. It is not certified or approved by the FAA, and it is not an air traffic control service or a collision-avoidance system. Its AI predicts traffic and suggests routes, and it can be wrong or out of date. Traffic from other aircraft comes from a public feed that can be incomplete or delayed, so an empty screen does not mean the sky is empty. You, as pilot in command, remain responsible for the safe operation of your aircraft: keep looking outside and follow the clearances and instructions ATC gives you directly. A message in AeroLink, including an \"ATC reroute\", is not a clearance. AeroLink records your unit's position, routes and answers and shows them to ATC operators.";
-export const OPS_DISCLAIMER = "AeroLink is a prototype and is advisory only. It is not an FAA system, and nothing here replaces your approved displays, procedures or authority. Its AI predicts traffic and phrases overviews and may be wrong or out of date. Live traffic is from a public feed that can be incomplete or delayed. Messages you send through AeroLink are not ATC clearances or instructions; use your normal channels. AeroLink records your actions under your username.";
-/** `/api/ai` as the server serves it (U-API contract §3). Numbers mirror the committed eval files. */
-export const AI_INFO = {
-  forecaster: { name: "aerolink-gbm", version: "test", updated_at: "2026-11-26T00:00:00Z", forecast_age_s: 8 },
-  models: [
-    { key: "forecaster", title: "Traffic & arrival-time forecaster", name: "aerolink-gbm", what: "Predicts corridor congestion 0 to 45 min ahead.", drives: "Corridor colours, ETA ranges, route choice." },
-    { key: "demand", title: "Pad demand forecaster", name: "aerolink-demand", what: "Predicts pad demand by hour.", drives: "Pad wait estimates." },
-    { key: "offroute", title: "Off-route detector", name: "aerolink-offroute", what: "Learns when a flight has left its route.", drives: "The off-route banner." },
-    { key: "summary", title: "Route summary writer", name: "aerolink-summary", what: "Writes the plain-words reason for each route.", drives: "Route card reasons." },
-  ],
-  results: { eta_error_ai_s: 61, eta_error_classical_s: 104, window_coverage: 0.84, offroute_precision: 1.0, offroute_recall: 0.875, route_choice_note: "Route choices match the classical planner on today's network." },
-  disclaimer: { version: DISCLAIMER_VERSION, text: PILOT_DISCLAIMER, pilot: PILOT_DISCLAIMER, ops: OPS_DISCLAIMER },
-};
+/** The only code the mock accepts (after the backend-style normalising: case, spaces and dashes ignored). */
+export const GOOD_CODE = "GOODCODE01";
+/** A code that makes the mock answer 429. */
+export const LIMITED_CODE = "SLOWDOWN01";
+export const AIRCRAFT_ID = "demo-01";
+export const CALLSIGN = "DEMO01";
 
-export interface PilotMock {
-  paired: boolean;
-  online: boolean;
-  vehicleType: "passenger" | "medical";
-  origin: string;
-  flight: any | null;
-  /** Seconds until route options expire. */
-  expiresIn: number;
-  wsAllowed: boolean;
-  dest?: string;
-  /** ADS-B aircraft near the unit (U-API contract §4), served in the state and the traffic message. */
-  adsb: any[];
-  /** The ADS-B feed state served with the device state and the traffic message (U-API contract §10). */
-  /** Age in seconds of the ADS-B data, as the state answer reports it (undefined: the server sends none). */
-  adsbAgeS?: number | null;
-  adsbState: "ok" | "stale" | "down" | "rate_limited" | "disabled";
-  /** The disclaimer version this unit has acknowledged (`ai_ack_version`); acknowledged by default so flows are not blocked. */
-  aiAck: string | null;
-  aiAcks: string[];
-  /** The ATC reroute the server holds for this unit (U-API contract §2); returned as `pending_reroute` while approved. */
-  reroute: any | null;
-  /** Answers the pilot sent: "acknowledge" or "unable". */
-  rerouteAnswers: string[];
-  /** Predicted level of leg k (0 = first leg) at the aircraft's ETA, for every route's `segments`. Default: low. */
-  legLevels: Record<number, "low" | "moderate" | "heavy">;
-  /** What ATC must be told about every route in this mock (E6.14); "none" by default. */
-  atc: { requirement: "none" | "contact_tower" | "contact_approach" | "clearance"; airspaces: string[]; status: "not_needed" | "pending" | "done" };
-  requests: { method: string; path: string; body: any }[];
-  stateCalls: number;
-  pairCalls: any[];
-  sock: WebSocketRoute | null;
-  /** Server -> screen message. */
-  push(type: string, payload: unknown): void;
-  /** Send a heartbeat every 5 s like the server does; a test sets this false to simulate a silent link. */
-  heartbeats: boolean;
-  /** Close the open socket (the page will reconnect, or poll while it can't). */
-  drop(): void;
-  stateBody(): any;
-  routes(dest: string, requestId: string, revision?: number, ids?: number): any;
+const coord = new Map<string, [number, number]>();
+for (const f of NETWORK.features) if (f.geometry.type === "Point") coord.set(f.properties.id, f.geometry.coordinates);
+
+export const PATH_SHORTEST = ["ev-lal", "wp-lakeland", "wp-auburndale", "wp-i4-us27", "wp-kissimmee", "wp-orlando", "ev-orl"];
+export const PATH_AI = ["ev-lal", "wp-lakeland", "wp-bartow", "wp-lake-wales", "wp-haines-city", "wp-i4-us27", "wp-kissimmee", "wp-orlando", "ev-orl"];
+export const PATH_THIRD = ["ev-lal", "wp-lakeland", "wp-plant-city", "wp-i4-i75", "wp-downtown-tampa", "wp-brandon", "wp-mulberry", "wp-bartow", "wp-lake-wales", "wp-haines-city", "wp-i4-us27", "wp-kissimmee", "wp-orlando", "ev-orl"];
+
+export const T0 = Date.parse("2026-11-24T12:30:00Z");
+const iso = (ms: number) => new Date(ms).toISOString().replace(".000Z", "Z");
+
+export const OPT_AI = "11111111-1111-4111-8111-111111111111";
+export const OPT_SHORT = "22222222-2222-4222-8222-222222222222";
+export const OPT_THIRD = "33333333-3333-4333-8333-333333333333";
+
+interface OptionSpec {
+  id: string;
+  path: string[];
+  recommended: boolean;
+  shortest: boolean;
+  travel_time_s: number;
+  penalty: number;
+  levels: TrafficLevel[];
+  explanation: string;
 }
 
-export function fixAt(node: string) {
-  const [lon, lat] = nodes.get(node).geometry.coordinates;
-  return { lat, lon, alt_msl_m: 900, ground_speed_mps: 40, course_deg: 90, timestamp: iso(0), fix: { type: "3d", hdop: 0.9, satellites: 14, replayed: false } };
+export function segmentsFor(path: string[], levels: TrafficLevel[]): SegmentCongestion[] {
+  return path.slice(0, -1).map((from, i) => ({ from, to: path[i + 1]!, enter_at: iso(T0 + i * 150_000), level: levels[i % levels.length]!, expected_aircraft: 0.2 + i * 0.3 }));
 }
 
-/** A reroute proposal as the server sends it (U-API contract §2) for the flight in the mock: avoid the first leg. */
-export function makeReroute(m: PilotMock, over: Record<string, unknown> = {}) {
-  const cur = m.flight?.path ?? findPath(m.origin, m.dest!)!;
-  // ban the second leg of the current route (findPath bans edge ids): the proposal shares the first leg, then diverges
-  const second = lines.find((l: any) => (l.properties.from === cur[1] && l.properties.to === cur[2]) || (l.properties.to === cur[1] && l.properties.from === cur[2]));
-  const path = findPath(m.origin, m.dest!, new Set([second.properties.id])) ?? cur;
-  const t0 = Date.now() / 1000;
-  const segments = path.slice(1).map((n, k) => ({ from: path[k], to: n, eta_s: Math.round(t0 + 120 * (k + 1)), level: "low" }));
+export function makeOption(s: OptionSpec): RouteOption {
+  const lambda = 600;
   return {
-    id: "rr_test_1", flight_id: m.flight?.flight_id ?? "f-x", aircraft_id: DEVICE, callsign: "N123AL", destination: m.dest, status: "approved",
-    reason: "Predicted congestion at Kissimmee 7:42 to 7:50 PM and possible conflict with SIM-P03", trigger: "faster", gain_s: 240,
-    current: { path: cur, waypoints: geometry(cur), eta_s: 900 },
-    proposed: { route_id: UUID(777), path, waypoints: geometry(path), eta_s: t0 + 600, eta_window_s: [-30, 60], segments, atc: { requirement: "none" } },
-    requirement_change: null,
-    created_at: iso(0), expires_at: iso(600), approved_by: "joshua", approved_at: iso(0), responded_at: null, events: [],
+    option_id: s.id,
+    is_recommended: s.recommended,
+    is_shortest: s.shortest,
+    distance_m: 60_000 + s.path.length * 4_000,
+    path: s.path,
+    waypoints: s.path.map((n) => [coord.get(n)![1], coord.get(n)![0], 300]),
+    eta: { time: iso(T0 + s.travel_time_s * 1000), p10: iso(T0 + (s.travel_time_s - 90) * 1000), p90: iso(T0 + (s.travel_time_s + 150) * 1000) },
+    cost: { travel_time_s: s.travel_time_s, congestion_penalty: s.penalty, lambda, total: s.travel_time_s + lambda * s.penalty },
+    segments: segmentsFor(s.path, s.levels),
+    explanation: s.explanation,
+  };
+}
+
+export const EXPLANATION = "Recommended: about 25 min to Orlando Executive. It takes 2 min longer than the shortest path but avoids predicted heavy traffic at Auburndale.";
+
+/** Recommended (the AI route) differs from the shortest path; a third option is neither. */
+export function twoOptions(): RouteOption[] {
+  return [
+    makeOption({ id: OPT_AI, path: PATH_AI, recommended: true, shortest: false, travel_time_s: 1500, penalty: 0.05, levels: ["low", "low", "moderate", "low"], explanation: EXPLANATION }),
+    makeOption({ id: OPT_SHORT, path: PATH_SHORTEST, recommended: false, shortest: true, travel_time_s: 1380, penalty: 0.8, levels: ["low", "heavy", "heavy", "moderate"], explanation: "Shortest path: heavy traffic is predicted at Auburndale when you reach it." }),
+    makeOption({ id: OPT_THIRD, path: PATH_THIRD, recommended: false, shortest: false, travel_time_s: 1900, penalty: 0.1, levels: ["low", "moderate"], explanation: "A longer route." }),
+  ];
+}
+
+/** The recommended route IS the shortest path. */
+export function agreeingOption(): RouteOption[] {
+  return [makeOption({ id: OPT_SHORT, path: PATH_SHORTEST, recommended: true, shortest: true, travel_time_s: 1380, penalty: 0.02, levels: ["low"], explanation: "Recommended: the shortest path is also the best route; no heavy traffic is predicted." })];
+}
+
+export function routeResponse(req: { request_id: string; aircraft_id: string }, options: RouteOption[], over: Partial<RouteResponse> = {}): RouteResponse {
+  return {
+    schema_version: "5.0",
+    message_id: "6f1c2a4e-8b3d-4c1a-9e2f-0a1b2c3d4e5f",
+    request_id: req.request_id,
+    aircraft_id: req.aircraft_id,
+    status: options.length ? "ok" : "no_route",
+    method: "aerolink",
+    forecast_time: iso(T0),
+    forecaster: "aerolink-gbm",
+    degraded: false,
+    graph_version: "central-fl-v1",
+    constraints_cycle: "2026-10-29",
+    reason: null,
+    options,
     ...over,
   };
 }
 
-/** The forecast the pilot screen gets from `/api/devices/{id}/traffic` (U-API contract §5, same payload as /api/traffic).
- *  Levels: heavy at +15 on every 5th edge, moderate on every 3rd; `by_minute` per edge (contract §1). */
-function trafficBody() {
-  const level = (i: number, min: number) => (i % 5 === 0 && min >= 15 ? "heavy" : i % 3 === 0 && min >= 15 ? "moderate" : "low");
-  const edges: Record<string, any> = {};
-  lines.forEach((l, i) => {
-    const by = { "0": level(i, 0), "15": level(i, 15), "30": level(i, 30), "45": level(i, 45) };
-    edges[`${l.properties.from}->${l.properties.to}`] = { now: by["0"], in_15_min: by["15"], in_30_min: by["30"], in_45_min: by["45"], by_minute: by };
-  });
-  return { forecast_time: iso(0), forecast_age_s: 0, stale: false, steps_min: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45], nodes: {}, edges };
+export type ResultCase = "ai-vs-shortest" | "shortest-vs-ai" | "both-vs-next-best" | "none";
+
+/** `flight.result` in the final contract shape. `faster`: was the route flown the faster one. */
+export function resultFor(faster: boolean, kind: ResultCase = "ai-vs-shortest"): FlightResult {
+  const flown = faster ? 1500 : 1620;
+  const other = faster ? 1620 : 1500;
+  const base = { predicted_arrival: iso(T0 + 1500_000), actual_arrival: iso(T0 + 1560_000), travel_time_s: flown };
+  const alt = (role: "shortest" | "recommended" | "next_best") => ({ role, is_recommended: role === "recommended", is_shortest: role === "shortest", travel_time_s: other, simulated: true as const });
+  const both = { alternative_reason: null, difference_s: other - flown };
+  switch (kind) {
+    case "none":
+      return { chosen: { is_recommended: true, is_shortest: false, ...base }, alternative: null, alternative_reason: "no other option can be flown on one charge", difference_s: null };
+    case "shortest-vs-ai":
+      return { chosen: { is_recommended: false, is_shortest: true, ...base }, alternative: alt("recommended"), ...both };
+    case "both-vs-next-best":
+      return { chosen: { is_recommended: true, is_shortest: true, ...base }, alternative: alt("next_best"), ...both };
+    default:
+      return { chosen: { is_recommended: true, is_shortest: false, ...base }, alternative: alt("shortest"), ...both };
+  }
 }
 
-export async function mockPilot(page: Page, init: Partial<PilotMock> = {}): Promise<PilotMock> {
-  await mockApi(page); // airspace, basemap 404
-  await page.route(/\/api\/ai$/, (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify(AI_INFO) }));
-  const m: PilotMock = {
-    paired: false, online: true, vehicleType: "passenger", origin: "ev-water-st", flight: null, expiresIn: 300, wsAllowed: true, heartbeats: true,
-    legLevels: {}, reroute: null, rerouteAnswers: [], aiAck: DISCLAIMER_VERSION, aiAcks: [], adsb: [], adsbState: "ok",
-    atc: { requirement: "none", airspaces: [], status: "not_needed" },
-    requests: [], stateCalls: 0, pairCalls: [], sock: null,
-    push(type, payload) { m.sock?.send(JSON.stringify({ type, payload })); },
-    drop() { m.sock?.close({ code: 1006 }); m.sock = null; },
-    stateBody() {
-      return { id: DEVICE, vehicle_type: m.vehicleType, demo: true, online: m.online, last_seen: iso(-1), latest_fix: fixAt(m.origin), current_flight: m.flight && m.atc.requirement !== "none" ? { ...m.flight, atc: { ...m.atc, action: m.atc.status === "done" ? "cleared" : null, by_role: m.atc.status === "done" ? "ATC" : null, at: null } } : m.flight, latest_route_response: null, pending_reroute: m.reroute?.status === "approved" ? m.reroute : null, ai_ack_version: m.aiAck, adsb: m.adsb, adsb_state: m.adsbState, adsb_age_s: m.adsbAgeS };
-    },
-    routes(dest, requestId, revision = 0, ids = 0) {
-      const main = findPath(m.origin, dest)!;
-      const alt = findPath(m.origin, dest, new Set())!;
-      const mk = (p: string[], rank: number, t: number, traffic: string, reason: string) => ({
-        route_id: UUID(100 + ids * 10 + rank), rank, label: rank === 1 ? "fastest" : "alternative", distance_m: length(p), est_time_s: t, expected_wait_s: 0,
-        bunching_risk: 0.1, traffic, cost_terms: { est_time_s: t, expected_wait_s: 0, mu: 0, bunching_risk: 0.1 }, reason,
-        eta: p.map((n, k) => ({ node: n, eta_p10: iso(t * (k / (p.length - 1)) - 30), eta_p50: iso(t * (k / (p.length - 1))), eta_p90: iso(t * (k / (p.length - 1)) + 60) })),
-        waypoints: geometry(p),
-      });
-      // Each route's `segments` (always sent, U-API contract §1) carry the AI level of every leg; its `traffic` and `reason`
-      // are derived from those legs so the mock never contradicts itself (heavy legs never say "light traffic").
-      const LVL: Record<string, number> = { low: 0, moderate: 1, heavy: 2 };
-      const nameOf = (id: string) => String(nodes.get(id).properties.name).replace(/\s*\([^)]*\)/g, "").trim();
-      const build = (p: string[], rank: number, t: number, base: string) => {
-        const sg = p.slice(1).map((n, k) => ({ from: p[k], to: n, eta_s: Math.round(Date.now() / 1000 + t * ((k + 1) / (p.length - 1))), level: m.legLevels[k] ?? "low" }));
-        const worst = sg.reduce((w, x) => (LVL[x.level] > LVL[w.level] ? x : w), sg[0]);
-        const reason = worst.level === "low" ? `${base}, light traffic` : `Predicted ${worst.level} traffic near ${nameOf(worst.to)}`;
-        return { ...mk(p, rank, t, worst.level, reason), segments: sg };
-      };
-      const routes = [build(main, 1, 900, "Shortest"), build(alt, 2, 1000, "Slightly longer")];
-      return { schema_version: "4.0.0", request_id: requestId, aircraft_id: DEVICE, revision, status: "ok", method: "aerolink", forecast_time: iso(0), expires_at: iso(m.expiresIn), forecaster: "cv", graph_version: "central-fl-v1", summary: "Two routes found.", reason: null, routes };
-    },
-    ...init,
-  };
-  const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-  const err = (route: Route, status: number, error: string) => json(route, { detail: { error, message: error } }, status);
+export function flightOf(option: RouteOption, status: Flight["status"], over: Partial<Flight> = {}): Flight {
+  return { schema_version: "5.0", flight_id: "c0ffee00-1234-4abc-8def-0123456789ab", aircraft_id: AIRCRAFT_ID, status, option, predicted_eta: option.eta.time, live_eta: status === "flying" ? iso(Date.parse(option.eta.time) + 30_000) : null, result: null, ...over };
+}
 
-  await page.route(/\/api\/devices\//, async (route) => {
+const MIDPOINT = (a: string, b: string): [number, number] => [(coord.get(a)![0] + coord.get(b)![0]) / 2, (coord.get(a)![1] + coord.get(b)![1]) / 2];
+
+export function aircraftAt(lon: number, lat: number, status: LiveAircraft["status"] = "idle", id = AIRCRAFT_ID, callsign = CALLSIGN): LiveAircraft {
+  return { id, callsign, kind: "demo", lat, lon, alt_m: status === "flying" ? 300 : 20, heading_deg: 60, ground_speed_mps: status === "flying" ? 55 : 0, status, last_seen: iso(T0) };
+}
+
+export interface PilotOptions {
+  /** Start already paired with `GOOD_CODE`'s session. */
+  paired?: boolean;
+  ackVersion?: string | null;
+  kind?: "demo" | "unit";
+  /** Let `/basemap/*` through to the preview server (nicer screenshots). */
+  basemap?: boolean;
+}
+
+type Json = Record<string, unknown> | unknown[];
+
+export class PilotMock {
+  paired: boolean;
+  ackVersion: string | null;
+  kind: "demo" | "unit";
+  disclaimer: Disclaimer = structuredClone(DISCLAIMER);
+  aircraft: LiveAircraft = aircraftAt(...coord.get("ev-lal")!);
+  flight: Flight | null = null;
+  /** What `POST /api/routes` answers: options, or an error status with a body. */
+  routeOptions: () => RouteOption[] = twoOptions;
+  routeOver: Partial<RouteResponse> = {};
+  routeFail: { status: number; body: Json | null } | null = null;
+  flightFail: { status: number; body: Json } | null = null;
+  endFail: { status: number; body: Json } | null = null;
+  /** When set, the next call to any pilot API answers 401 (the session ended mid-use). */
+  expire = false;
+  /** Milliseconds `POST /api/pair` waits before it answers (to see the "Connecting" state). */
+  pairDelay = 0;
+  /** Leave the flight out of the snapshots (the client must then ask `GET /api/flights/{id}`). */
+  hideFlight = false;
+  pairPosts: unknown[] = [];
+  ackPosts: unknown[] = [];
+  routePosts: any[] = [];
+  flightPosts: any[] = [];
+  endPosts: string[] = [];
+  logoutPosts = 0;
+  sockets: WebSocketRoute[] = [];
+  private lastResponse: RouteResponse | null = null;
+
+  private opts: PilotOptions;
+
+  constructor(opts: PilotOptions = {}) {
+    this.opts = opts;
+    this.paired = opts.paired ?? false;
+    this.ackVersion = opts.ackVersion ?? null;
+    this.kind = opts.kind ?? "demo";
+    this.aircraft = { ...this.aircraft, kind: this.kind };
+  }
+
+  me(): PilotMe {
+    return { aircraft_id: AIRCRAFT_ID, callsign: CALLSIGN, kind: this.kind, expires_at: iso(T0 + 12 * 3600_000), disclaimer_ack_version: this.ackVersion, aircraft: this.aircraft, flight: this.flight };
+  }
+
+  snapshot(): PilotSnapshot {
+    const f = this.flight;
+    return { schema_version: "5.0", server_time: iso(T0), aircraft: this.aircraft, flight: this.hideFlight ? null : f, nearby: [aircraftAt(...MIDPOINT("wp-lakeland", "wp-bartow"), "flying", "sim-p03", "SIMP03")], route_congestion: f && f.status !== "landed" ? f.option.segments : [] };
+  }
+
+  push(): void {
+    const msg = JSON.stringify({ type: "snapshot", payload: this.snapshot() });
+    for (const ws of this.sockets) ws.send(msg);
+  }
+
+  /** Close every socket the way the server does when a session ends. */
+  endSession(code = 4401): void {
+    this.paired = false;
+    const all = this.sockets;
+    this.sockets = [];
+    for (const ws of all) ws.close({ code, reason: "session ended" });
+  }
+
+  async install(page: Page): Promise<void> {
+    await page.route(/\/basemap\//, (r) => (this.opts.basemap ? r.continue() : r.fulfill({ status: 404, body: "not found" })));
+    await page.route(/\/readyz$/, (r) => json(r, 200, { status: "ok", forecaster: "aerolink-gbm", degraded: false }));
+    await page.route(/\/api\//, (r) => void this.handle(r));
+    await page.routeWebSocket(/\/ws\/pilot$/, (ws) => {
+      if (!this.paired) {
+        ws.close({ code: 4401, reason: "unauthorized" });
+        return;
+      }
+      this.sockets.push(ws);
+      ws.send(JSON.stringify({ type: "snapshot", payload: this.snapshot() }));
+    });
+  }
+
+  private async handle(route: Route): Promise<void> {
     const req = route.request();
     const path = new URL(req.url()).pathname;
-    let body: any = null;
-    try { body = req.postDataJSON(); } catch { /* GET */ }
-    m.requests.push({ method: req.method(), path, body });
-    if (path.endsWith("/pair")) {
-      m.pairCalls.push(body);
-      const code = String(body.code).replace(/[^a-z0-9]/gi, "").toUpperCase();
-      if (code !== CODE.replace("-", "")) return err(route, 403, "invalid_code");
-      m.paired = true;
-      return json(route, { device_id: DEVICE, expires_at: iso(7 * 86400) });
-    }
-    if (!m.paired) return err(route, 401, "session_required");
-    if (path.endsWith("/atc-requirement")) return json(route, { requirement: m.atc.requirement, airspaces: m.atc.airspaces, legs: [] });
-    if (path.endsWith("/traffic")) return json(route, trafficBody());
-    if (req.method() === "GET") { m.stateCalls++; return json(route, m.stateBody()); }
-    if (path.endsWith("/ai-ack")) {
-      m.aiAcks.push(body.version);
-      m.aiAck = body.version;
-      return route.fulfill({ status: 204, body: "" });
-    }
-    if (path.includes("/reroutes/")) {
-      const parts = path.split("/"); // /api/devices/<id>/reroutes/<rid>/<answer>
-      const rr = m.reroute;
-      if (!rr || rr.status !== "approved" || rr.id !== parts[5]) return err(route, 409, "reroute_not_approved");
-      const answer = parts[6];
-      m.rerouteAnswers.push(answer);
-      rr.status = answer === "acknowledge" ? "acknowledged" : "unable";
-      rr.responded_at = iso(0);
-      if (answer === "acknowledge" && m.flight) { m.flight.route_id = rr.proposed.route_id; m.flight.path = rr.proposed.path; }
-      m.reroute = null;
-      return json(route, { reroute: rr, flight_status: { aircraft_id: DEVICE, flight_id: m.flight?.flight_id ?? null, status: m.flight?.status ?? "active", reason: null, timestamp: iso(0) } });
-    }
-    if (!m.online) return err(route, 409, "unit_offline");
-    if (path.endsWith("/route-request")) {
-      m.dest = body.destination;
-      return json(route, m.routes(body.destination, body.request_id));
-    }
-    if (path.endsWith("/flight/end")) {
-      const fid = m.flight?.flight_id ?? null;
-      m.flight = null;
-      return json(route, { aircraft_id: DEVICE, flight_id: fid, status: "ended", reason: "ended by pilot", timestamp: iso(0) });
-    }
-    if (path.endsWith("/route-selection")) {
-      const fs = { aircraft_id: DEVICE, flight_id: UUID(900), status: "planned", reason: null, timestamp: iso(0) };
-      m.flight = { flight_id: UUID(900), status: "planned", route_id: body.route_id, request_id: body.request_id, destination: m.dest, path: findPath(m.origin, m.dest), departure_s: Date.now() / 1000, eta_by_node: { [m.dest]: Date.now() / 1000 + 900 } };
-      return json(route, fs);
-    }
-    return err(route, 404, "unknown_device");
-  });
+    const method = req.method();
+    const body = (): any => {
+      try {
+        return req.postDataJSON() ?? {};
+      } catch {
+        return {};
+      }
+    };
+    const apiErr = (status: number, error: string, message: string) => json(route, status, { detail: { error, message } });
 
-  await page.routeWebSocket(/\/ws\/devices\//, (ws) => {
-    if (!m.wsAllowed) { ws.close({ code: 1006 }); return; }
-    m.sock = ws;
-    ws.send(JSON.stringify({ type: "state", payload: m.stateBody() }));
-    const beat = setInterval(() => {
-      if (m.heartbeats) ws.send(JSON.stringify({ type: "heartbeat", payload: { t: new Date().toISOString(), online: m.online } }));
-    }, 5000);
-    ws.onClose(() => { clearInterval(beat); ws.close(); }); // answer the page's own close, as a real server does
-  });
+    if (path === "/api/disclaimer") return json(route, 200, this.disclaimer);
+    if (path === "/api/pair" && method === "POST") {
+      const b = body();
+      this.pairPosts.push(b);
+      if (this.pairDelay) await new Promise((r) => setTimeout(r, this.pairDelay));
+      const code = String(b.code ?? "").replace(/[\s-]/g, "").toUpperCase();
+      if (code === LIMITED_CODE) return apiErr(429, "too_many_attempts", "too many wrong codes");
+      if (b.aircraft_id !== AIRCRAFT_ID || code !== GOOD_CODE) return apiErr(401, "invalid_code", "invalid aircraft or code");
+      this.paired = true;
+      this.ackVersion = null;
+      return json(route, 200, { aircraft_id: AIRCRAFT_ID, callsign: CALLSIGN, expires_at: iso(T0 + 12 * 3600_000) });
+    }
+    if (path.startsWith("/api/pilot/") || path === "/api/network" || path === "/api/routes" || path.startsWith("/api/flights")) {
+      if (!this.paired || this.expire) return apiErr(401, "session_required", "pair this screen first");
+    }
+    if (path === "/api/pilot/me") return json(route, 200, this.me());
+    if (path === "/api/pilot/logout") {
+      this.logoutPosts += 1;
+      this.paired = false;
+      return json(route, 200, { ok: true });
+    }
+    if (path === "/api/pilot/ack" && method === "POST") {
+      const b = body();
+      this.ackPosts.push(b);
+      this.ackVersion = b.version ?? null;
+      return route.fulfill({ status: 204 });
+    }
+    if (path === "/api/network") return json(route, 200, NETWORK);
+    if (path === "/api/routes" && method === "POST") {
+      const b = body();
+      this.routePosts.push(b);
+      if (this.routeFail) return this.routeFail.body ? json(route, this.routeFail.status, this.routeFail.body) : route.abort("failed");
+      const resp = routeResponse(b, this.routeOptions(), this.routeOver);
+      this.lastResponse = resp;
+      return json(route, 200, resp);
+    }
+    if (path === "/api/flights" && method === "POST") {
+      const b = body();
+      this.flightPosts.push(b);
+      if (this.flightFail) return json(route, this.flightFail.status, this.flightFail.body);
+      const option = this.lastResponse?.options.find((o) => o.option_id === b.option_id);
+      if (!option) return apiErr(404, "unknown_route", "that option was not offered for this request");
+      this.flight = flightOf(option, "flying");
+      this.aircraft = { ...this.aircraft, status: "flying" };
+      return json(route, 201, this.flight);
+    }
+    const end = /^\/api\/flights\/([^/]+)\/end$/.exec(path);
+    if (end && method === "POST") {
+      this.endPosts.push(end[1]!);
+      if (this.endFail) return json(route, this.endFail.status, this.endFail.body);
+      const ended = { ...(this.flight ?? flightOf(twoOptions()[0]!, "flying")), status: "ended" as const, live_eta: null };
+      this.flight = null;
+      this.aircraft = { ...this.aircraft, status: "idle", ...(this.kind === "demo" ? { lon: coord.get("ev-lal")![0], lat: coord.get("ev-lal")![1] } : {}) };
+      return json(route, 200, ended);
+    }
+    const one = /^\/api\/flights\/([^/]+)$/.exec(path);
+    if (one && method === "GET") return this.flight ? json(route, 200, this.flight) : apiErr(404, "unknown_flight", "no such flight");
+    return apiErr(404, "mock_no_handler", `mock: no handler for ${method} ${path}`);
+  }
+
+  /** The flight lands: the aircraft sits at the destination and the result arrives. */
+  land(faster: boolean, kind: ResultCase = "ai-vs-shortest"): void {
+    if (!this.flight) throw new Error("no flight to land");
+    const dest = this.flight.option.path.at(-1)!;
+    this.flight = { ...this.flight, status: "landed", live_eta: null, result: resultFor(faster, kind) };
+    this.aircraft = { ...this.aircraft, status: "idle", lon: coord.get(dest)![0], lat: coord.get(dest)![1] };
+    this.push();
+  }
+}
+
+function json(route: Route, status: number, body: unknown) {
+  return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+}
+
+export async function setupPilot(page: Page, opts: PilotOptions = {}): Promise<PilotMock> {
+  const m = new PilotMock(opts);
+  await m.install(page);
   return m;
 }
 
+export { DISCLAIMER_VERSION };

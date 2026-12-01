@@ -1,4 +1,4 @@
-/** Small formatting helpers. */
+/** Small formatting helpers (ported from the old `shared/format.ts`; only what the new screens use). */
 
 export function fmtDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -21,22 +21,30 @@ export function fmtKt(mps: number): string {
 export function fmtFt(m: number): string {
   return `${Math.round((m * 3.28084) / 10) * 10} ft`;
 }
-/** Route distances (kept for existing callers): nautical miles. */
-export function fmtDistance(m: number): string {
-  return fmtNm(m);
-}
 
-/** Local clock time from an ISO string or epoch seconds. */
-export function fmtClock(t: string | number): string {
-  const d = typeof t === "number" ? new Date(t * 1000) : new Date(t);
+/** Local clock time from an ISO string. */
+export function fmtClock(t: string): string {
+  const d = new Date(t);
   if (Number.isNaN(d.getTime())) return "unknown";
   return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-export function toEpoch(t: string | number): number {
-  return typeof t === "number" ? t : new Date(t).getTime() / 1000;
+/** "5 s ago", "2 min ago" relative to `now` (ms). */
+export function fmtAgo(t: string | null, now = Date.now()): string {
+  if (!t) return "never";
+  const s = Math.round((now - new Date(t).getTime()) / 1000);
+  if (Number.isNaN(s)) return "unknown";
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return `${Math.round(s / 3600)} h ago`;
 }
 
 export function fmtPct(x: number): string {
   return `${Math.round(x * 100)}%`;
+}
+
+/** "ev-orl" with a name lookup falling back to the id. */
+export function nodeLabel(id: string, names: ReadonlyMap<string, string>): string {
+  return names.get(id) ?? id;
 }
