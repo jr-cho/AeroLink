@@ -1,4 +1,4 @@
-# Container images (PLAN E6.7). Builds aerolink-backend (also used by `sim`) and aerolink-caddy (web page baked in)
+# Container images (PLAN E6.7). Builds aerolink-backend (FastAPI + in-process simulator) and aerolink-caddy (web page baked in)
 # for linux/amd64 on every PR and push to main. Pushes on main, or on a manual run (workflow_dispatch) from any branch: to GHCR always, and to Google Artifact
 # Registry too when the repository variables below are set. No deploy/CD here (the deployment method is a later decision).
 # Tags: <git sha> and the branch name (`main` on main). Guide: docs/IMAGES.md. The basemap is never baked in (compose mounts ./basemap).
@@ -7,7 +7,7 @@
 #   docker login ghcr.io -u jr-cho          # password = a PAT with only `read:packages`
 #   IMAGE_REGISTRY=ghcr.io/jr-cho IMAGE_TAG=<sha> docker compose pull && \
 #   IMAGE_REGISTRY=ghcr.io/jr-cho IMAGE_TAG=<sha> docker compose up -d
-#   (compose names images ${IMAGE_REGISTRY}/aerolink-<name>:${IMAGE_TAG}; postgres/mosquitto stay official images)
+#   (compose names images ${IMAGE_REGISTRY}/aerolink-<name>:${IMAGE_TAG})
 #
 # --- Optional Artifact Registry push: one-time gcloud setup (run by the repo owner; commands only) --------
 #   PROJECT_ID=<gcp-project>; REGION=<region, e.g. us-east1>; REPO=aerolink; GH_REPO=jr-cho/AeroLink
