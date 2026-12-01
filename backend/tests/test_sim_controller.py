@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
-from conftest import make_network, site, wp
 
 from aerolink.network import Network
 from aerolink.sim import pads as padlib
@@ -14,23 +13,22 @@ from aerolink.sim.demand import DemandConfig
 from aerolink.sim.fleet import pad_position
 from aerolink.sim.state import AircraftState, WindField, WorldState
 
-NO_DEMAND = DemandConfig(peak_rate_per_hour=0.0, off_peak_rate_per_hour=0.0, medical_dispatch_mean_interval_s=0)
+NO_DEMAND = DemandConfig(peak_rate_per_hour=0.0, off_peak_rate_per_hour=0.0)
 
 
 def make_controller(
     net: Network,
-    placements: dict[str, tuple[str, str]],
+    placements: dict[str, str],
     advisor=None,
     pad_capacity: dict[str, int] | None = None,
     **cfg,
 ) -> Controller:
     pads = padlib.init_pads(net, pad_capacity)
     fleet = {}
-    for i, (aid, (vtype, node)) in enumerate(sorted(placements.items())):
+    for i, (aid, node) in enumerate(sorted(placements.items())):
         padlib.occupy(pads[node], aid)
         fleet[aid] = AircraftState(
             aircraft_id=aid,
-            vehicle_type=vtype,  # ty: ignore[invalid-argument-type]
             home_node=node,
             status="parked",
             current_node=node,
@@ -44,7 +42,6 @@ def make_controller(
         dt_s=clock.dt_s,
         demand=cfg.pop("demand", NO_DEMAND),
         cruise_speed_sigma=0.0,
-        destination_change_probability=0.0,
         **cfg,
     )
     return Controller(net, world, clock, advisor or ShortestPathAdvisor(net), config)
@@ -78,7 +75,7 @@ def pad_invariant(ctl: Controller):
 
 # ------------------------------------------------------------------ basics
 def test_simple_trip_lifecycle(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")}, turnaround_s=60)
+    ctl = make_controller(line_network, {"p1": "a"}, turnaround_s=60)
     assert ctl.request_trip("p1", "b")
     ac = ctl.world.aircraft["p1"]
     assert "p1" not in ctl.world.pads["a"].occupants
@@ -99,7 +96,7 @@ def test_simple_trip_lifecycle(line_network: Network):
 
 
 def test_request_trip_rejects_invalid(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")})
+    ctl = make_controller(line_network, {"p1": "a"})
     assert not ctl.request_trip("p1", "a")  # already there
     assert not ctl.request_trip("p1", "h")  # helipad: not served for passenger
     assert "route_unavailable" in kinds(ctl)
@@ -111,7 +108,7 @@ def test_request_trip_rejects_invalid(line_network: Network):
 
 def test_flight_ids_are_seeded_and_unique(line_network: Network):
     def ids():
-        ctl = make_controller(line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "c")})
+        ctl = make_controller(line_network, {"p1": "a", "p2": "c"})
         ctl.request_trip("p1", "b")
         ctl.request_trip("p2", "a")
         return [str(p.flight_id) for p in ctl.world.planned]
@@ -122,9 +119,7 @@ def test_flight_ids_are_seeded_and_unique(line_network: Network):
 
 # ------------------------------------------------------------- contention
 def test_holds_when_pad_full_then_lands_after_it_frees(line_network: Network):
-    ctl = make_controller(
-        line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "b")}, turnaround_s=30, max_hold_s=10_000
-    )
+    ctl = make_controller(line_network, {"p1": "a", "p2": "b"}, turnaround_s=30, max_hold_s=10_000)
     ctl.request_trip("p1", "b")
     p1 = ctl.world.aircraft["p1"]
     run_until(ctl, lambda c: p1.status == "holding", check=pad_invariant)
@@ -154,7 +149,7 @@ def test_queue_is_first_come_first_served(line_network: Network):
     """Two aircraft wait for the single slot at b; the earlier requester lands first."""
     ctl = make_controller(
         line_network,
-        {"p1": ("passenger", "a"), "p2": ("passenger", "c"), "p3": ("passenger", "b")},
+        {"p1": "a", "p2": "c", "p3": "b"},
         max_hold_s=10_000,
         pad_capacity={"c": 2},
     )
@@ -169,7 +164,7 @@ def test_queue_is_first_come_first_served(line_network: Network):
 
 
 def test_diversion_after_max_hold(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "b")}, max_hold_s=60)
+    ctl = make_controller(line_network, {"p1": "a", "p2": "b"}, max_hold_s=60)
     ctl.request_trip("p1", "b")
     p1 = ctl.world.aircraft["p1"]
     run_until(ctl, lambda c: p1.status == "parked", check=pad_invariant)
@@ -187,7 +182,7 @@ def test_diversion_after_max_hold(line_network: Network):
 def test_diversion_unavailable_keeps_holding(line_network: Network):
     ctl = make_controller(
         line_network,
-        {"p1": ("passenger", "a"), "p2": ("passenger", "b"), "p3": ("passenger", "c"), "p4": ("passenger", "c")},
+        {"p1": "a", "p2": "b", "p3": "c", "p4": "c"},
         max_hold_s=30,
     )
     ctl.request_trip("p1", "b")
@@ -206,7 +201,7 @@ def test_diversion_unavailable_keeps_holding(line_network: Network):
 
 def test_slow_aircraft_never_overflows_pads_under_stress(line_network: Network):
     """Everybody flies to the one-slot pad at b; capacity is never exceeded."""
-    placements = {"p1": ("passenger", "a"), "p2": ("passenger", "c"), "p3": ("passenger", "c")}
+    placements = {"p1": "a", "p2": "c", "p3": "c"}
     ctl = make_controller(line_network, placements, max_hold_s=10_000, turnaround_s=20)
     for aid in ("p1", "p2", "p3"):
         ctl.request_trip(aid, "b")
@@ -223,162 +218,10 @@ def test_slow_aircraft_never_overflows_pads_under_stress(line_network: Network):
     run_until(ctl, lambda c: len(cleared) == 3, check=chain)
 
 
-# ---------------------------------------------------------------- medical
-def test_medical_dispatch_full_cycle():
-    nodes = {
-        "h1": site(28.00, -81.50, ["medical"], kind="helipad"),
-        "w": wp(28.05, -81.50),
-        "h2": site(28.10, -81.50, ["medical"], kind="helipad"),
-        "h3": site(28.30, -81.50, ["medical"], kind="helipad"),
-        "w3": wp(28.25, -81.50),
-    }
-    from aerolink.sim.physics import segment_length_m
-
-    def L(u, v):
-        return segment_length_m((nodes[u]["lon"], nodes[u]["lat"]), (nodes[v]["lon"], nodes[v]["lat"]))
-
-    net = make_network(nodes, [(u, v, L(u, v)) for u, v in [("h1", "w"), ("w", "h2"), ("w", "w3"), ("w3", "h3")]])
-    ctl = make_controller(net, {"m1": ("medical", "h1"), "m3": ("medical", "h3")}, turnaround_s=30)
-    ctl.dispatch_medical("h2")
-    ctl.step()
-    m1 = ctl.world.aircraft["m1"]
-    assert m1.active_flight is not None and m1.active_flight.destination_node == "h2"  # nearest
-    assert ctl.world.aircraft["m3"].status == "parked"
-    run_until(ctl, lambda c: m1.status == "parked" and m1.current_node == "h1", check=pad_invariant)
-    arrivals = [e for e in ctl.world.events if e["kind"] == "arrival"]
-    assert [a["purpose"] for a in arrivals] == ["medical_dispatch", "medical_return"]
-    assert arrivals[0]["response_time_s"] > 0
-    assert arrivals[0]["response_time_s"] == pytest.approx(arrivals[0]["flight_time_s"] + 1, abs=1.5)
-
-
-def test_pending_dispatch_waits_for_idle_aircraft():
-    nodes = {
-        "h1": site(28.00, -81.50, ["medical"], kind="helipad"),
-        "w": wp(28.05, -81.50),
-        "h2": site(28.10, -81.50, ["medical"], kind="helipad"),
-    }
-    net = make_network(nodes, [("h1", "w", 5560), ("w", "h2", 5560)])
-    ctl = make_controller(net, {"m1": ("medical", "h1")}, turnaround_s=30)
-    m1 = ctl.world.aircraft["m1"]
-    m1.status = "turnaround"
-    m1.turnaround_until_s = 50
-    ctl.dispatch_medical("h2")
-    for _ in range(40):
-        ctl.step()
-        assert m1.active_flight is None
-    assert len(ctl.pending_dispatches) == 1
-    run_until(ctl, lambda c: m1.active_flight is not None)
-    # Turnaround ends during step t=50; the dispatch is served on the next step.
-    assert ctl.pending_dispatches == [] and ctl.world.t == pytest.approx(51)
-
-
-def test_passenger_never_dispatched_to_medical(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")})
-    ctl.dispatch_medical("h")
-    for _ in range(10):
-        ctl.step()
-    assert ctl.world.aircraft["p1"].status == "parked"
-    # No medical aircraft at all: the incident is outside the service area.
-    assert ctl.pending_dispatches == []
-    assert [e["kind"] for e in ctl.world.events] == ["medical_incident", "dispatch_unserviceable"]
-
-
-# ------------------------------------------------------------ pilot agent
-def test_destination_change(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")})
-    ctl.cfg = ControllerConfig(demand=NO_DEMAND, destination_change_probability=1.0, cruise_speed_sigma=0.0)
-    ctl.request_trip("p1", "b")
-    plan = ctl.world.aircraft["p1"].active_flight
-    assert plan is not None
-    assert plan.destination_change_at in (1, 2)
-    run_until(ctl, lambda c: c.world.aircraft["p1"].status == "parked", check=pad_invariant)
-    ev = next(e for e in ctl.world.events if e["kind"] == "destination_change")
-    assert ev["from_node"] == "b" and ev["to_node"] == "c"
-    assert ctl.world.aircraft["p1"].current_node == "c"
-    assert plan.destination_changed and plan.path[0] == "a" and plan.path[-1] == "c"
-    assert next(e for e in ctl.world.events if e["kind"] == "arrival")["destination_changed"] is True
-
-
-def test_destination_change_after_pad_request_releases_slot():
-    """Change fires at the last waypoint, after the pad at the old destination was granted."""
-    nodes = {
-        "a": site(28.00, -81.50, ["passenger"]),
-        "w": wp(28.05, -81.50),
-        "b": site(28.06, -81.50, ["passenger"]),
-        "c": site(28.05, -81.45, ["passenger"]),
-    }
-    net = make_network(nodes, [("a", "w", 5560), ("w", "b", 1112), ("w", "c", 4900)])
-    ctl = make_controller(net, {"p1": ("passenger", "a")})
-    ctl.cfg = ControllerConfig(demand=NO_DEMAND, destination_change_probability=1.0, cruise_speed_sigma=0.0)
-    ctl.request_trip("p1", "b")
-    run_until(ctl, lambda c: "p1" in c.world.pads["b"].occupants)
-    run_until(ctl, lambda c: "destination_change" in kinds(c))
-    assert "p1" not in ctl.world.pads["b"].occupants
-    run_until(ctl, lambda c: c.world.aircraft["p1"].status == "parked", check=pad_invariant)
-    assert ctl.world.aircraft["p1"].current_node == "c"
-
-
-class LongFirstAdvisor(ShortestPathAdvisor):
-    """Offers the long route first so a suggestion to the short one is useful."""
-
-    def request_routes(self, origin, destination, vehicle_type, t_s):
-        return list(reversed(super().request_routes(origin, destination, vehicle_type, t_s)))
-
-
-def diamond() -> Network:
-    nodes = {
-        "a": site(28.00, -81.50, ["passenger"]),
-        "w0": wp(28.02, -81.50),
-        "wn": wp(28.06, -81.48),  # short branch
-        "wl": wp(28.06, -81.60),  # long branch
-        "w1": wp(28.10, -81.50),
-        "b": site(28.12, -81.50, ["passenger"]),
-    }
-    edges = [
-        ("a", "w0", 2224),
-        ("w0", "wn", 4700),
-        ("wn", "w1", 4700),
-        ("w0", "wl", 11000),
-        ("wl", "w1", 11000),
-        ("w1", "b", 2224),
-    ]
-    return make_network(nodes, edges)
-
-
-@pytest.mark.parametrize("rate,expect_short", [(1.0, True), (0.0, False)])
-def test_reroute_suggestion_acceptance(rate, expect_short):
-    net = diamond()
-    ctl = make_controller(
-        net, {"p1": ("passenger", "a")}, advisor=LongFirstAdvisor(net), suggestion_acceptance_rate=rate
-    )
-    ctl.request_trip("p1", "b")
-    plan = ctl.world.aircraft["p1"].active_flight
-    assert plan is not None
-    assert plan.path == ["a", "w0", "wl", "w1", "b"]
-    run_until(ctl, lambda c: c.world.aircraft["p1"].status == "parked")
-    sug = [e for e in ctl.world.events if e["kind"] == "suggestion"]
-    assert sug and sug[0]["node"] == "w0" and sug[0]["accepted"] is expect_short
-    if expect_short:
-        assert plan.path == ["a", "w0", "wn", "w1", "b"] and plan.accepted_suggestion and plan.revision == 1
-        assert plan.flown == ["a", "w0", "wn", "w1"]
-    else:
-        assert plan.path == ["a", "w0", "wl", "w1", "b"] and not plan.accepted_suggestion
-
-
-def test_no_suggestion_when_on_best_route():
-    net = diamond()
-    ctl = make_controller(net, {"p1": ("passenger", "a")})
-    ctl.request_trip("p1", "b")
-    run_until(ctl, lambda c: c.world.aircraft["p1"].status == "parked")
-    assert "suggestion" not in kinds(ctl)
-
-
 # ----------------------------------------------------------------- demand
 def test_passenger_demand_drives_trips(line_network: Network):
-    busy = DemandConfig(peak_rate_per_hour=20.0, off_peak_rate_per_hour=20.0, medical_dispatch_mean_interval_s=0)
-    ctl = make_controller(
-        line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "c")}, demand=busy, turnaround_s=60
-    )
+    busy = DemandConfig(peak_rate_per_hour=20.0, off_peak_rate_per_hour=20.0)
+    ctl = make_controller(line_network, {"p1": "a", "p2": "c"}, demand=busy, turnaround_s=60)
     for _ in range(3600):
         ctl.step()
         pad_invariant(ctl)
@@ -388,22 +231,9 @@ def test_passenger_demand_drives_trips(line_network: Network):
             assert e["origin"] != e["destination"]
 
 
-def test_random_medical_dispatches(line_network: Network):
-    demand = DemandConfig(peak_rate_per_hour=0, off_peak_rate_per_hour=0, medical_dispatch_mean_interval_s=300)
-    ctl = make_controller(line_network, {"m1": ("medical", "h")}, demand=demand, turnaround_s=60)
-    for _ in range(3600):
-        ctl.step()
-        pad_invariant(ctl)
-    incidents = [e for e in ctl.world.events if e["kind"] == "medical_incident"]
-    assert len(incidents) >= 5 and {e["node"] for e in incidents} <= {"h", "h2"}
-    assert any(e["kind"] == "arrival" and e["purpose"] == "medical_dispatch" for e in ctl.world.events)
-
-
 def test_events_are_time_ordered(line_network: Network):
-    busy = DemandConfig(peak_rate_per_hour=20.0, off_peak_rate_per_hour=20.0, medical_dispatch_mean_interval_s=200)
-    ctl = make_controller(
-        line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "c"), "m1": ("medical", "h")}, demand=busy
-    )
+    busy = DemandConfig(peak_rate_per_hour=20.0, off_peak_rate_per_hour=20.0)
+    ctl = make_controller(line_network, {"p1": "a", "p2": "c"}, demand=busy)
     for _ in range(2000):
         ctl.step()
     ts = [e["t"] for e in ctl.world.events]

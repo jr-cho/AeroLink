@@ -1,44 +1,42 @@
-# Demo congestion (SYNTHETIC scenario for demos and tests; not real traffic or real demand).
+# Demo congestion (SYNTHETIC scenario for demos and tests; not real traffic, not real demand, not a real event).
 #
-# PURPOSE: make the existing reroute engine propose a real, different route within about 4 simulated minutes of
-# the start (measured on the service clock: 210 s with the classical planner, 250 s with aerolink and
-# aerolink-gbm), and keep doing so while the scenario loops. Data only: no threshold, interval, TTL or model
-# setting is changed anywhere.
+# PURPOSE: the demo of the AI. On this synthetic morning the I-4 corridor between Lakeland and downtown Tampa (the
+# shortest route from ev-lal to ev-water-st) crawls at 40% of normal speed for the whole scenario (two hours). The
+# alternative route (Lakeland, Bartow, Mulberry, Brandon, downtown Tampa) is 577 s longer but flows normally.
 #
-# DESIGN: a Tuesday morning at 07:30. Two Lakeland corridors run in parallel between Orlando and Bartow:
-#   A  I-4 and Polk Pkwy:   wp-kissimmee, wp-i4-us27, wp-auburndale, wp-lakeland, wp-bartow (the shortest)
-#   B  US-27 and SR-60:     wp-kissimmee, wp-i4-us27, wp-haines-city, wp-lake-wales, wp-bartow (about 40 s longer)
-# Passenger shuttles between Lakeland (ev-lal), Orlando Executive, Orlando Parramore and SunTrax load corridor A
-# (the Lakeland and Auburndale junctions) in both directions from the first minute. A medical dispatch to Bartow
-# Hospital (hp-1fl7) at 07:30:10 flies corridor A, meets those shuttles near Bartow, and the engine can offer
-# corridor B, which is no later. Medical flights are the ones with a nearly equal alternative; the passenger
-# routes have no alternative within a few minutes (the engine only offers one that is no later than the current).
-# The dispatches (two a lap) repeat every 15 minutes and the passenger flows repeat every 15 minutes (the scenario is one hour),
-# so every lap of the loop meets the same pressure again. Every leg is within one battery (sim/energy.py).
-# Aircraft: 4 passenger aircraft staged at each of the four sites, 3 medical aircraft on standby.
-# Start 07:30 local, calm wind, like i4_corridor_rush; other settings are the committed scenarios' defaults.
+# THE SLOWDOWN (`corridor_slowdowns`): scripted in the simulator's physics only. Aircraft on the three edges
+# wp-plant-city__wp-lakeland, wp-i4-i75__wp-plant-city and wp-downtown-tampa__wp-i4-i75 fly at 0.4 x their normal
+# ground speed from 0 s to 7200 s, and spacing, pads and energy follow from that. The route engine is NOT told: it can
+# only see that the aircraft recently on those edges were slow (it reads their telemetry), and the AI model was
+# trained on other, randomly placed slowdowns that never touch this corridor. A flight on the shortest route takes
+# about 1,350 s longer than on a clear day; the 577 s detour is faster for a flight that departs while the corridor
+# is slow and has been seen to be slow.
+#
+# TRAFFIC: eight scripted shuttles fly Tampa (ev-water-st) to SunTrax, one every four minutes in the first half hour,
+# along the slow corridor in the direction opposite to the demo flight. They make the slow corridor visible in
+# telemetry for about the first hour, and no scripted aircraft shares the demo flight's level or lane (opposite
+# directions fly the two levels of the band). The scenario is two hours long and quiet after the shuttles are
+# away, so a one-way demo flight that starts late never meets the start of the loop.
+#
+# DEMO O/D: ev-lal to ev-water-st. Three idle demo aircraft (demo_aircraft: demo-01 at ev-lal, demo-02 and demo-03 at
+# ev-orl) stay parked: the scripted simulation never dispatches them. Start 07:30 local, calm wind.
 name: demo_congestion
 seed: 61
 start_time: "2026-11-24T07:30:00-05:00"
-duration_s: 3600
+duration_s: 7200
 dt_s: 1.0
 fleet:
-  passenger: 16
-  medical: 3
+  passenger: 8
+demo_aircraft:
+  ev-orl: 2
+  ev-lal: 1
 fleet_staging:
-  ev-parramore: 4
-  ev-lal: 4
-  ev-suntrax: 4
-  ev-orl: 4
+  ev-water-st: 8
 stand_capacity:
-  ev-parramore: 6
-  ev-lal: 6
-  ev-suntrax: 6
-  ev-orl: 6
+  ev-water-st: 10
+  ev-suntrax: 10
 pad_turnaround_time_s: 240
 max_hold_s: 600
-suggestion_acceptance_rate: 1.0
-destination_change_probability: 0.0
 cruise_speed_sigma: 0.03
 route_options: 3
 demand:
@@ -48,7 +46,6 @@ demand:
   evening_peak_hour: 18.0
   peak_width_h: 1.0
   return_home_probability: 0.5
-  medical_dispatch_mean_interval_s: 0
 wind:
   speed_mps: 4.0
   direction_deg: 270.0
@@ -64,71 +61,42 @@ world:
   arrival_metering: true
   schedules: true
   background_traffic: false
-medical_incidents:
-  - at_local: "07:30:10"
-    node: "hp-1fl7"
-  - at_local: "07:30:40"
-    node: "hp-1fl7"
-  - at_local: "07:45:10"
-    node: "hp-1fl7"
-  - at_local: "07:45:40"
-    node: "hp-1fl7"
-  - at_local: "08:00:10"
-    node: "hp-1fl7"
-  - at_local: "08:00:40"
-    node: "hp-1fl7"
-  - at_local: "08:15:10"
-    node: "hp-1fl7"
-  - at_local: "08:15:40"
-    node: "hp-1fl7"
 schedule:
   - aircraft: "passenger"
-    origin: "ev-lal"
-    destination: "ev-orl"
-    departure_local: "07:30:10"
-    repeat_every_s: 900
-  - aircraft: "passenger"
-    origin: "ev-orl"
-    destination: "ev-lal"
-    departure_local: "07:30:12"
-    repeat_every_s: 900
-  - aircraft: "passenger"
-    origin: "ev-lal"
-    destination: "ev-parramore"
-    departure_local: "07:30:30"
-    repeat_every_s: 900
-  - aircraft: "passenger"
-    origin: "ev-parramore"
-    destination: "ev-lal"
-    departure_local: "07:30:32"
-    repeat_every_s: 900
-  - aircraft: "passenger"
-    origin: "ev-suntrax"
-    destination: "ev-lal"
-    departure_local: "07:30:40"
-    repeat_every_s: 900
-  - aircraft: "passenger"
-    origin: "ev-lal"
+    origin: "ev-water-st"
     destination: "ev-suntrax"
-    departure_local: "07:30:42"
-    repeat_every_s: 900
+    departure_local: "07:30:20"
   - aircraft: "passenger"
-    origin: "ev-lal"
-    destination: "ev-orl"
-    departure_local: "07:31:00"
-    repeat_every_s: 900
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:34:20"
   - aircraft: "passenger"
-    origin: "ev-orl"
-    destination: "ev-lal"
-    departure_local: "07:31:02"
-    repeat_every_s: 900
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:38:20"
   - aircraft: "passenger"
-    origin: "ev-parramore"
-    destination: "ev-lal"
-    departure_local: "07:31:20"
-    repeat_every_s: 900
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:42:20"
   - aircraft: "passenger"
-    origin: "ev-lal"
-    destination: "ev-parramore"
-    departure_local: "07:31:22"
-    repeat_every_s: 900
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:46:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:50:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:54:20"
+  - aircraft: "passenger"
+    origin: "ev-water-st"
+    destination: "ev-suntrax"
+    departure_local: "07:58:20"
+corridor_slowdowns:
+  - label: "demo-i4-lakeland-tampa-slowdown"
+    edges: ["wp-plant-city__wp-lakeland", "wp-i4-i75__wp-plant-city", "wp-downtown-tampa__wp-i4-i75"]
+    start_s: 0
+    end_s: 7200
+    speed_factor: 0.4

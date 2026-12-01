@@ -13,17 +13,18 @@ Runs the scenarios with several seeds and turns the noise-free per-second state
 from __future__ import annotations
 
 import math
+import zlib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
-from aerolink.contracts import VehicleType
 from aerolink.forecast.features import (
     ETA_FEATURES,
     HISTORY_S,
     POSITION_HORIZONS_S,
+    TrafficObserver,
     cv_speed,
     eta_query_row,
     eta_row,
@@ -33,7 +34,8 @@ from aerolink.network import Network
 from aerolink.realdata.samples import PositionSamples
 from aerolink.sim import load_scenario, run_simulation
 from aerolink.sim.runner import SimulationResult
-from aerolink.vehicle import vehicle_cfg
+from aerolink.sim.world_config import CorridorSlowdown
+from aerolink.vehicle import VEHICLE
 
 AIRBORNE = {"climbing", "cruise", "descending", "holding", "landing"}
 AT_SITE = {"holding", "landing"}
@@ -46,6 +48,7 @@ class EtaSamples:
     cv_remaining_s: np.ndarray  # (N,)
     actual_remaining_s: np.ndarray  # (N,)
     group: np.ndarray  # (N,) flight id, for splitting
+    slowed: np.ndarray  # (N,) bool: the flight's path met a scripted slowdown while it was flying (reporting only)
 
     def subset(self, mask: np.ndarray) -> EtaSamples:
         return EtaSamples(
@@ -54,17 +57,79 @@ class EtaSamples:
             self.cv_remaining_s[mask],
             self.actual_remaining_s[mask],
             self.group[mask],
+            self.slowed[mask],
         )
 
     @staticmethod
     def concat(parts: list[EtaSamples]) -> EtaSamples:
         if not parts:
-            return EtaSamples(np.zeros((0, len(ETA_FEATURES))), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0, str))
+            return EtaSamples(
+                np.zeros((0, len(ETA_FEATURES))),
+                np.zeros(0),
+                np.zeros(0),
+                np.zeros(0),
+                np.zeros(0, str),
+                np.zeros(0, bool),
+            )
         return EtaSamples(*(np.concatenate([getattr(p, f) for p in parts]) for f in EtaSamples.__dataclass_fields__))
 
 
-def run_scenarios(network: Network, scenario_files: list[Path], seeds: list[int]) -> list[SimulationResult]:
-    return [run_simulation(network, load_scenario(f), seed=s) for f in scenario_files for s in seeds]
+def random_slowdowns(
+    network: Network,
+    scenario_name: str,
+    seed: int,
+    duration_s: float,
+    used_paths: list[list[str]],
+    avoid: list[CorridorSlowdown],
+) -> list[CorridorSlowdown]:
+    """SYNTHETIC training slowdowns for one run (EPIC-08 P2.2): none in about half the runs, else one slowdown on 1-3
+    consecutive edges of a path some flight of the run really flew (so there is traffic to observe it and to be
+    slowed), random start, duration (1,200-7,200 s, i.e. 20-120 min) and speed factor.
+
+    Driven only by (scenario name, seed) and the run's own flights, so training is reproducible. A draw that shares
+    any edge with one of the ``avoid`` slowdowns (the demo's corridor) is redrawn: that corridor never appears in
+    training.
+    """
+    rng = np.random.default_rng([seed, zlib.crc32(scenario_name.encode())])
+    if rng.random() < 0.5 or not used_paths:
+        return []
+    avoid_edges = {e for a in avoid for e in a.edges}
+    for _ in range(100):
+        path = used_paths[int(rng.integers(0, len(used_paths)))]
+        ids = [network.edge_between(u, v).edge_id for u, v in zip(path, path[1:], strict=False)]
+        n = int(rng.integers(1, min(3, len(ids)) + 1))
+        i = int(rng.integers(0, len(ids) - n + 1))
+        edges = ids[i : i + n]
+        start = float(rng.uniform(0.0, 0.4 * duration_s))
+        length = float(rng.uniform(1200.0, 7200.0))
+        factor = float(rng.uniform(0.3, 0.7))
+        if avoid_edges & set(edges):
+            continue
+        return [CorridorSlowdown(f"train-{seed}", edges, round(start, 1), round(start + length, 1), round(factor, 3))]
+    return []
+
+
+def run_scenarios(
+    network: Network, scenario_files: list[Path], seeds: list[int], random_slowdown: bool = False
+) -> list[SimulationResult]:
+    """Run every scenario at every seed. With ``random_slowdown`` each run's ``corridor_slowdowns`` is replaced by a
+    random one (``random_slowdowns``) that never touches the corridor of the scenario files' own slowdowns. The
+    scenario is first run without a slowdown to see which paths its flights use."""
+    results = []
+    for f in scenario_files:
+        sc = load_scenario(f)
+        own = list(sc.corridor_slowdowns)
+        for s in seeds:
+            if not random_slowdown:
+                results.append(run_simulation(network, sc, seed=s))
+                continue
+            base = run_simulation(network, sc.with_overrides(corridor_slowdowns=[]), seed=s)
+            used = [list(e["path"]) for e in base.events if e["kind"] == "departure" and len(e.get("path", [])) > 1]
+            slow = random_slowdowns(network, sc.name, s, sc.duration_s, used, own)
+            results.append(
+                run_simulation(network, sc.with_overrides(corridor_slowdowns=slow), seed=s) if slow else base
+            )
+    return results
 
 
 def is_junction(network: Network, node: str) -> bool:
@@ -141,11 +206,6 @@ def _tracks(result: SimulationResult) -> dict[str, dict[str, np.ndarray]]:
     return out
 
 
-def _vehicle(result: SimulationResult, aid: str) -> VehicleType | None:
-    ac = result.final_world.aircraft.get(aid)
-    return ac.vehicle_type if ac is not None else None
-
-
 def _start_hour(result: SimulationResult) -> float:
     start = datetime.fromisoformat(result.scenario.start_time)
     return start.hour + start.minute / 60.0
@@ -192,7 +252,7 @@ def position_samples(
                         graph, _ = graph_context(network, path, float(tr["xyz"][i, 0]), float(tr["xyz"][i, 1]))
                     rows["seg"].append(f"{res.scenario.name}-{res.seed}-{aid}-{a}")
                     rows["t"].append(float(tr["t"][i]))
-                    rows["veh"].append(_vehicle(res, aid) or "")
+                    rows["veh"].append("")  # the aircraft class is not a model feature (unknown)
                     rows["hour"].append((h0 + float(tr["t"][i]) / 3600.0) % 24.0)
                     rows["hist"].append(tr["xyz"][i - HISTORY_S + 1 : i + 1])
                     rows["fut"].append(fut)
@@ -211,6 +271,21 @@ def position_samples(
     return samples, rows["graph"]
 
 
+def _observer(result: SimulationResult, network: Network) -> TrafficObserver:
+    """A ``TrafficObserver`` fed with the run's telemetry (what the live service would also have)."""
+    start = datetime.fromisoformat(result.scenario.start_time)
+    obs = TrafficObserver(network)
+    for r in result.telemetry:
+        t = (datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")) - start).total_seconds()
+        obs.add(t, r["aircraft_id"], r["lat"], r["lon"], r["alt_m"], r["ground_speed_mps"])
+    return obs
+
+
+def _met_slowdown(res: SimulationResult, network: Network, path: list[str], t0: float, t1: float) -> bool:
+    edges = {network.edge_between(a, b).edge_id for a, b in zip(path, path[1:], strict=False)}
+    return any(edges & set(sd.edges) and sd.start_s < t1 and t0 < sd.end_s for sd in res.scenario.corridor_slowdowns)
+
+
 def eta_samples(
     results: list[SimulationResult], network: Network, stride_s: int = 30, departures: bool = True
 ) -> EtaSamples:
@@ -222,9 +297,10 @@ def eta_samples(
     route engine only ever asks at departure, so a model trained on mid-flight samples
     alone would be optimistic there (it never saw the take-off, climb-out and metering).
     """
-    X, y, cv_s, act_s, grp = [], [], [], [], []
+    X, y, cv_s, act_s, grp, slowed = [], [], [], [], [], []
     for res in results:
         tracks = _tracks(res)
+        observer = _observer(res, network)
         paths = _path_history(res)
         h0 = _start_hour(res)
         dep_by_id = {e["flight_id"]: e for e in res.events if e["kind"] == "departure"}
@@ -233,13 +309,12 @@ def eta_samples(
         for arr in arrivals:
             active.append((dep_by_id[arr["flight_id"]]["t"], arr["t"], arr["aircraft_id"]))
         for arr in arrivals:
-            if arr.get("diverted") or arr.get("destination_changed"):
+            if arr.get("diverted"):
                 continue
             dep = dep_by_id[arr["flight_id"]]
-            aid, vehicle = arr["aircraft_id"], _vehicle(res, arr["aircraft_id"])
-            if vehicle is None:
-                continue
-            cruise = vehicle_cfg(vehicle).cruise_speed_mps
+            aid = arr["aircraft_id"]
+            flight_slowed = _met_slowdown(res, network, list(dep["path"]), float(dep["t"]), float(arr["t"]))
+            cruise = VEHICLE.cruise_speed_mps
             tr = tracks[aid]
             if departures:
                 path0 = list(dep["path"])
@@ -251,7 +326,9 @@ def eta_samples(
                     op = _path_at(paths.get(other, []), t0)
                     if op and set(op) & set(path0[1:]):
                         traffic0 += 1
-                row, speed0 = eta_query_row(network, path0, vehicle, (h0 + t0 / 3600.0) % 24.0, float(traffic0))
+                row, speed0 = eta_query_row(
+                    network, path0, (h0 + t0 / 3600.0) % 24.0, float(traffic0), observed=observer.observe(t0)
+                )
                 cv0 = network.route_length_m(path0) / max(1.0, speed0)
                 actual0 = max(1.0, float(arr["t"]) - t0)
                 X.append(row)
@@ -259,6 +336,7 @@ def eta_samples(
                 cv_s.append(cv0)
                 act_s.append(actual0)
                 grp.append(f"{res.scenario.name}-{res.seed}-{arr['flight_id']}")
+                slowed.append(flight_slowed)
             in_flight = (tr["t"] > dep["t"]) & (tr["t"] <= arr["t"])
             at_site = np.flatnonzero(in_flight & np.isin(tr["status"], list(AT_SITE)))
             reach_t = float(tr["t"][at_site[0]]) if len(at_site) else float(arr["t"])
@@ -281,7 +359,6 @@ def eta_samples(
                         traffic += 1
                 X.append(
                     eta_row(
-                        vehicle,
                         (h0 + t / 3600.0) % 24.0,
                         graph["remaining_route_m"],
                         cv_rem,
@@ -290,6 +367,9 @@ def eta_samples(
                         len(remaining_nodes),
                         sum(is_junction(network, n) for n in remaining_nodes[:-1]),
                         float(traffic),
+                        obs=observer.observe(t).path_features(
+                            network, path[max(nxt - 1, 0) :], first_edge_m=graph["dist_next_node_m"]
+                        ),
                     )
                 )
                 actual = max(1.0, reach_t - t)
@@ -297,12 +377,14 @@ def eta_samples(
                 cv_s.append(cv_rem)
                 act_s.append(actual)
                 grp.append(f"{res.scenario.name}-{res.seed}-{arr['flight_id']}")
+                slowed.append(flight_slowed)
     return EtaSamples(
         np.array(X, dtype=float).reshape(-1, len(ETA_FEATURES)),
         np.array(y),
         np.array(cv_s),
         np.array(act_s),
         np.array(grp, dtype=str),
+        np.array(slowed, dtype=bool),
     )
 
 

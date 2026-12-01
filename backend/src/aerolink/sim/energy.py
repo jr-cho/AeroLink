@@ -15,10 +15,10 @@ from aerolink.network import Network
 from aerolink.sim import physics
 from aerolink.sim.state import AircraftState, WindField
 from aerolink.sim.world_config import EnergyConfig
-from aerolink.vehicle import as_vehicle_type, vehicle_cfg
+from aerolink.vehicle import VEHICLE
 
 
-def trip_energy_estimate(network: Network, path: list[str], vehicle_type: str, energy_cfg: EnergyConfig) -> float:
+def trip_energy_estimate(network: Network, path: list[str], energy_cfg: EnergyConfig) -> float:
     """Conservative planning estimate of SOC needed to fly ``path``.
 
     Includes the actual cruise distance plus fixed takeoff/climb and
@@ -26,9 +26,8 @@ def trip_energy_estimate(network: Network, path: list[str], vehicle_type: str, e
     (it ignores the energy recovered in descent) so that the departure and
     reserve checks err on the safe side.
     """
-    vehicle = vehicle_cfg(as_vehicle_type(vehicle_type))
     length = network.route_length_m(path)
-    return length * vehicle.cruise_soc_per_m + vehicle.transition_soc
+    return length * VEHICLE.cruise_soc_per_m + VEHICLE.transition_soc
 
 
 def _headwind_multiplier(ac: AircraftState, energy_cfg: EnergyConfig, wind: WindField) -> float:
@@ -59,7 +58,7 @@ def step_energy_drain(
     wind: WindField,
 ) -> float:
     """SOC drain for one simulation step, based on the aircraft's phase."""
-    vehicle = vehicle_cfg(ac.vehicle_type)
+    vehicle = VEHICLE
     status = ac.status
 
     # Hover/landing: stationary or final descent; highest per-second drain.
@@ -80,15 +79,15 @@ def nearest_alternate_energy(network: Network, ac: AircraftState, energy_cfg: En
 
     The current position is treated as distance ``ac.distance_along_edge_m``
     from ``leg.start_node`` and ``leg.length_m - ac.distance_along_edge_m`` from
-    ``leg.end_node``.  Only sites that serve the aircraft's vehicle type are
+    ``leg.end_node``.  Only sites an aircraft can be sent to are
     considered.
     """
     leg = ac.leg
     if leg is None:
         return float("inf")
 
-    vehicle = vehicle_cfg(ac.vehicle_type)
-    sites = network.nodes_for(ac.vehicle_type)
+    vehicle = VEHICLE
+    sites = network.destinations()
     if not sites:
         return float("inf")
 
@@ -97,8 +96,8 @@ def nearest_alternate_energy(network: Network, ac: AircraftState, energy_cfg: En
     best = float("inf")
 
     for site in sites:
-        d_start = network.route_distance_m(leg.start_node, site, ac.vehicle_type)
-        d_end = network.route_distance_m(leg.end_node, site, ac.vehicle_type)
+        d_start = network.route_distance_m(leg.start_node, site)
+        d_end = network.route_distance_m(leg.end_node, site)
         if d_start is None and d_end is None:
             continue
         ground = float("inf")

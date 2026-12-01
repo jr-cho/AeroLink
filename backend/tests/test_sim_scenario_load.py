@@ -23,8 +23,8 @@ def test_default_network_and_dir_exist():
 
 def test_default_scenario_values():
     s = default_scenario()
-    assert s.fleet == {"passenger": 7, "medical": 3}
-    assert s.suggestion_acceptance_rate == 1.0
+    assert s.fleet == {"passenger": 7}
+    assert s.demo_aircraft == {}
     assert s.network_path == DEFAULT_NETWORK
 
 
@@ -61,8 +61,8 @@ def test_empty_file_is_default(tmp_path: Path):
     assert s.with_overrides(name="default") == default_scenario()
 
 
-def test_partial_fleet_fills_zero():
-    assert scenario_from_dict({"fleet": {"medical": 2}}).fleet == {"passenger": 0, "medical": 2}
+def test_missing_fleet_count_fills_zero():
+    assert scenario_from_dict({"fleet": {}}).fleet == {"passenger": 0}
 
 
 def test_null_nested_section_is_default():
@@ -80,8 +80,8 @@ def test_null_nested_section_is_default():
         {"dt_s": -1},
         {"pad_turnaround_time_s": -1},
         {"max_hold_s": 0},
-        {"suggestion_acceptance_rate": 1.2},
-        {"destination_change_probability": -0.1},
+        {"demo_aircraft": {"ev-orl": -1}},
+        {"fleet": {"medical": 1}},
         {"cruise_speed_sigma": 0.6},
         {"route_options": 0},
         {"fleet": {"cargo": 1}},

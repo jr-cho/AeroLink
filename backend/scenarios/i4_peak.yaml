@@ -6,11 +6,8 @@ duration_s: 3600
 dt_s: 1.0
 fleet:
   passenger: 14
-  medical: 3
 pad_turnaround_time_s: 240
 max_hold_s: 600
-suggestion_acceptance_rate: 1.0
-destination_change_probability: 0.02
 cruise_speed_sigma: 0.03
 route_options: 3
 demand:
@@ -20,7 +17,6 @@ demand:
   evening_peak_hour: 18.0
   peak_width_h: 1.0
   return_home_probability: 0.5
-  medical_dispatch_mean_interval_s: 900
 wind:
   speed_mps: 6.0
   direction_deg: 270.0

@@ -67,7 +67,7 @@ def test_operator_follows_controller_cfg(fl_network: Network):
     world = build_world(fl_network, scenario, 1)
     clock = SimClock.from_iso(scenario.start_time, dt_s=1.0)
     ctl = Controller(fl_network, world, clock, ShortestPathAdvisor(fl_network), ControllerConfig())
-    new = ControllerConfig(demand=DemandConfig(medical_dispatch_mean_interval_s=0))
+    new = ControllerConfig(demand=DemandConfig(peak_rate_per_hour=0.5))
     ctl.cfg = new
     assert ctl.operator.cfg is new
     assert all(p.cfg is new for p in ctl.pilots.values())

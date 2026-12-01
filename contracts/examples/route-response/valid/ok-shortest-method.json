@@ -1,0 +1,81 @@
+{
+  "schema_version": "5.0",
+  "message_id": "6f1c2a4e-8b3d-4c1a-9e2f-0a1b2c3d4e5f",
+  "request_id": "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed",
+  "aircraft_id": "demo-01",
+  "status": "ok",
+  "method": "shortest",
+  "forecast_time": "2026-11-24T12:30:10Z",
+  "forecaster": "cv",
+  "degraded": true,
+  "graph_version": "central-fl-v1",
+  "constraints_cycle": "2026-10-29",
+  "reason": null,
+  "options": [
+    {
+      "option_id": "3e2b8f8c-5d6a-4b7e-8c9d-0e1f2a3b4c5d",
+      "is_recommended": true,
+      "is_shortest": true,
+      "distance_m": 74000.0,
+      "path": [
+        "ev-lal",
+        "wp-auburndale",
+        "wp-lakeland",
+        "wp-bartow",
+        "ev-orl"
+      ],
+      "waypoints": [
+        [
+          28.0395,
+          -81.9498,
+          300.0
+        ],
+        [
+          28.1021,
+          -81.721,
+          310.0
+        ],
+        [
+          28.5455,
+          -81.3342,
+          60.0
+        ]
+      ],
+      "eta": {
+        "time": "2026-11-24T12:49:40Z",
+        "p10": "2026-11-24T12:48:10Z",
+        "p90": "2026-11-24T12:52:30Z"
+      },
+      "cost": {
+        "travel_time_s": 1170.0,
+        "congestion_penalty": 0.31,
+        "lambda": 600.0,
+        "total": 1356.0
+      },
+      "segments": [
+        {
+          "from": "ev-lal",
+          "to": "wp-auburndale",
+          "enter_at": "2026-11-24T12:30:10Z",
+          "level": "low",
+          "expected_aircraft": 0.2
+        },
+        {
+          "from": "wp-auburndale",
+          "to": "wp-lakeland",
+          "enter_at": "2026-11-24T12:36:40Z",
+          "level": "heavy",
+          "expected_aircraft": 2.4
+        },
+        {
+          "from": "wp-lakeland",
+          "to": "ev-orl",
+          "enter_at": "2026-11-24T12:41:20Z",
+          "level": "moderate",
+          "expected_aircraft": 1.1
+        }
+      ],
+      "explanation": "Shortest path: about 20 min to Orlando Executive."
+    }
+  ]
+}

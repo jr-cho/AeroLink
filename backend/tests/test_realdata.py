@@ -202,11 +202,13 @@ def test_replay_feeds_the_simulator(fl_network: Network, tmp_path: Path):
     aircraft = load_replay(tmp_path / "segments.parquet", fl_network, "2026-11-20T08:00:00-05:00", 3600)
     assert len(aircraft) == 1 and 300 <= aircraft[0].times_s[0] < aircraft[0].times_s[-1] <= 900
 
-    base = load_scenario(Path(__file__).resolve().parents[1] / "scenarios" / "rogue_aircraft.yaml")
+    base = load_scenario(Path(__file__).resolve().parents[1] / "scenarios" / "nominal_day.yaml")
     scenario = dataclasses.replace(
         base,
         start_time="2026-11-20T08:00:00-05:00",
         duration_s=900,
+        # nominal_day has the background-traffic toggle off (rogue_aircraft, the old base, had it on)
+        world=dataclasses.replace(base.world, background_traffic=True),
         background_traffic=dataclasses.replace(
             base.background_traffic, replay_file=str(tmp_path / "segments.parquet"), count=0
         ),

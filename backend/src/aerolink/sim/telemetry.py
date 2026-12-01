@@ -1,4 +1,4 @@
-"""Contract-shaped (v4.0 ``Telemetry``) records with seeded noise and dropout."""
+"""Contract-shaped (v5 ``Telemetry``) records with seeded noise and dropout."""
 
 from __future__ import annotations
 
@@ -34,15 +34,16 @@ def seeded_uuid(rng: np.random.Generator) -> UUID:
 
 
 def should_emit(ac: AircraftState) -> bool:
-    """Telemetry is emitted for airborne aircraft only (not parked or turnaround)."""
-    return ac.airborne
+    """Telemetry is emitted for airborne aircraft and for idle demo aircraft (which report as parked)."""
+    return ac.airborne or ac.demo
 
 
 def telemetry_record(ac: AircraftState, timestamp: datetime, noise: TelemetryNoise | None = None) -> dict | None:
-    """One JSON-ready Telemetry message, or None if not airborne or dropped out.
+    """One JSON-ready v5 Telemetry record, or None if not reporting or dropped out.
 
     All randomness comes from ``ac.telemetry_rng``; a fixed number of draws is
-    made per call so dropout does not shift later noise samples.
+    made per call so dropout does not shift later noise samples. An aircraft
+    on its pad reports its pad position at speed 0 (no noise).
     """
     if not should_emit(ac):
         return None
@@ -50,28 +51,28 @@ def telemetry_record(ac: AircraftState, timestamp: datetime, noise: TelemetryNoi
     rng = ac.telemetry_rng
     drop_u = rng.random()
     dn, de, dv = rng.normal(0.0, 1.0, size=3)
-    message_id = seeded_uuid(rng)
     if drop_u < noise.dropout_rate:
         return None
 
-    lat = ac.position.lat + dn * noise.position_m / M_PER_DEG_LAT
-    lon = ac.position.lon + de * noise.position_m / (M_PER_DEG_LAT * math.cos(math.radians(ac.position.lat)))
-    speed = min(150.0, max(0.0, ac.velocity_mps + dv * noise.speed_mps))
-    course = ac.heading_deg % 360.0
-    if course >= 360.0:  # guard float edge case (-1e-17 % 360 == 360.0)
-        course = 0.0
+    airborne = ac.airborne
+    lat = ac.position.lat + (dn * noise.position_m / M_PER_DEG_LAT if airborne else 0.0)
+    lon = ac.position.lon + (
+        de * noise.position_m / (M_PER_DEG_LAT * math.cos(math.radians(ac.position.lat))) if airborne else 0.0
+    )
+    speed = min(150.0, max(0.0, ac.velocity_mps + dv * noise.speed_mps)) if airborne else 0.0
+    heading = ac.heading_deg % 360.0
+    if heading >= 360.0:  # guard float edge case (-1e-17 % 360 == 360.0)
+        heading = 0.0
     return {
         "schema_version": SCHEMA_VERSION,
-        "message_id": str(message_id),
         "aircraft_id": ac.aircraft_id,
-        "vehicle_type": ac.vehicle_type,
         "timestamp": timestamp.isoformat().replace("+00:00", "Z"),
-        "position": {"lat": lat, "lon": lon, "alt_msl_m": ac.position.alt_msl_m},
-        "motion": {
-            "ground_speed_mps": speed,
-            "course_deg": course,
-            "vertical_speed_mps": max(-50.0, min(50.0, ac.vertical_speed_mps)),
-        },
-        "fix": {"type": "3d", "hdop": 0.9, "satellites": 11, "replayed": False},
-        "active_flight_id": str(ac.active_flight.flight_id) if ac.active_flight else None,
+        "lat": lat,
+        "lon": lon,
+        "alt_m": ac.position.alt_msl_m,
+        "heading_deg": heading,
+        "ground_speed_mps": speed,
+        "vertical_speed_mps": max(-50.0, min(50.0, ac.vertical_speed_mps)),
+        "fix": "3d",
+        "hdop": 0.9,
     }

@@ -1,10 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aerolink.dev/schemas/common.schema.json",
-  "title": "AeroLink shared definitions (v4.0)",
+  "title": "AeroLink shared definitions (v5.0)",
+  "description": "Definitions shared by every message.",
   "$defs": {
     "schema_version": {
-      "const": "4.0"
+      "const": "5.0"
     },
     "uuid": {
       "type": "string",
@@ -18,11 +19,9 @@
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9-]{1,31}$"
     },
-    "vehicle_type": {
-      "enum": [
-        "passenger",
-        "medical"
-      ]
+    "callsign": {
+      "type": "string",
+      "pattern": "^[A-Z0-9-]{2,10}$"
     },
     "lat": {
       "type": "number",
@@ -34,19 +33,25 @@
       "minimum": -180,
       "maximum": 180
     },
-    "alt_msl_m": {
+    "alt_m": {
       "type": "number",
       "minimum": -100,
-      "maximum": 10000
+      "maximum": 10000,
+      "description": "metres above mean sea level"
     },
-    "course_deg": {
+    "heading_deg": {
       "type": "number",
       "minimum": 0,
-      "exclusiveMaximum": 360
+      "exclusiveMaximum": 360,
+      "description": "degrees clockwise from true north"
     },
     "node_id": {
       "type": "string",
       "pattern": "^[a-z]{2}-[a-z0-9-]+$"
+    },
+    "edge_id": {
+      "type": "string",
+      "pattern": "^[a-z]{2}-[a-z0-9-]+->[a-z]{2}-[a-z0-9-]+$"
     },
     "traffic_level": {
       "enum": [
@@ -54,6 +59,410 @@
         "moderate",
         "heavy"
       ]
+    },
+    "forecaster": {
+      "enum": [
+        "aerolink-gbm",
+        "cv"
+      ]
+    },
+    "route_method": {
+      "enum": [
+        "shortest",
+        "aerolink"
+      ]
+    },
+    "aircraft_kind": {
+      "enum": [
+        "demo",
+        "unit",
+        "sim"
+      ]
+    },
+    "aircraft_status": {
+      "enum": [
+        "idle",
+        "paired",
+        "flying",
+        "parked"
+      ]
+    },
+    "eta_window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "time",
+        "p10",
+        "p90"
+      ],
+      "properties": {
+        "time": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "p10": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "p90": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      },
+      "description": "Predicted arrival (p50) and its p10/p90 window."
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "travel_time_s",
+        "congestion_penalty",
+        "lambda",
+        "total"
+      ],
+      "properties": {
+        "travel_time_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "T: cruise time plus predicted pad and junction waits"
+        },
+        "congestion_penalty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "P: bunching risk, 0..1 (the engine's bunching_risk)"
+        },
+        "lambda": {
+          "type": "number",
+          "minimum": 0,
+          "description": "seconds of cost per unit of P (the engine's mu_risk_s)"
+        },
+        "total": {
+          "type": "number",
+          "minimum": 0,
+          "description": "C = T + lambda * P"
+        }
+      },
+      "description": "Route cost C = T + lambda * P."
+    },
+    "segment_congestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "enter_at",
+        "level",
+        "expected_aircraft"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "common.schema.json#/$defs/node_id"
+        },
+        "to": {
+          "$ref": "common.schema.json#/$defs/node_id"
+        },
+        "enter_at": {
+          "$ref": "common.schema.json#/$defs/timestamp",
+          "description": "predicted time the aircraft enters the segment (reaches `from`)"
+        },
+        "level": {
+          "$ref": "common.schema.json#/$defs/traffic_level"
+        },
+        "expected_aircraft": {
+          "type": "number",
+          "minimum": 0,
+          "description": "aircraft the forecast expects on the segment at enter_at"
+        }
+      },
+      "description": "Predicted congestion of one leg of a route at the time the aircraft reaches it."
+    },
+    "route_option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "option_id",
+        "is_recommended",
+        "is_shortest",
+        "distance_m",
+        "path",
+        "waypoints",
+        "eta",
+        "cost",
+        "segments",
+        "explanation"
+      ],
+      "properties": {
+        "option_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "is_recommended": {
+          "type": "boolean"
+        },
+        "is_shortest": {
+          "type": "boolean"
+        },
+        "distance_m": {
+          "type": "number",
+          "minimum": 0
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/node_id"
+          },
+          "minItems": 2
+        },
+        "waypoints": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "common.schema.json#/$defs/lat"
+              },
+              {
+                "$ref": "common.schema.json#/$defs/lon"
+              },
+              {
+                "$ref": "common.schema.json#/$defs/alt_m"
+              }
+            ],
+            "items": false,
+            "minItems": 3
+          }
+        },
+        "eta": {
+          "$ref": "common.schema.json#/$defs/eta_window"
+        },
+        "cost": {
+          "$ref": "common.schema.json#/$defs/cost"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/segment_congestion"
+          },
+          "minItems": 1
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      },
+      "description": "One route option. cost.total = cost.travel_time_s + cost.lambda * cost.congestion_penalty."
+    },
+    "live_aircraft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "callsign",
+        "kind",
+        "lat",
+        "lon",
+        "alt_m",
+        "heading_deg",
+        "ground_speed_mps",
+        "status",
+        "last_seen"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/aircraft_id"
+        },
+        "callsign": {
+          "$ref": "common.schema.json#/$defs/callsign"
+        },
+        "kind": {
+          "$ref": "common.schema.json#/$defs/aircraft_kind"
+        },
+        "lat": {
+          "$ref": "common.schema.json#/$defs/lat"
+        },
+        "lon": {
+          "$ref": "common.schema.json#/$defs/lon"
+        },
+        "alt_m": {
+          "$ref": "common.schema.json#/$defs/alt_m"
+        },
+        "heading_deg": {
+          "$ref": "common.schema.json#/$defs/heading_deg"
+        },
+        "ground_speed_mps": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 150
+        },
+        "status": {
+          "$ref": "common.schema.json#/$defs/aircraft_status"
+        },
+        "last_seen": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      },
+      "description": "One aircraft with a live position."
+    },
+    "flight_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "aircraft_id",
+        "path",
+        "origin",
+        "destination",
+        "predicted_eta",
+        "predicted_p10",
+        "predicted_p90",
+        "live_eta"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "aircraft_id": {
+          "$ref": "common.schema.json#/$defs/aircraft_id"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/node_id"
+          },
+          "minItems": 2
+        },
+        "origin": {
+          "$ref": "common.schema.json#/$defs/node_id"
+        },
+        "destination": {
+          "$ref": "common.schema.json#/$defs/node_id"
+        },
+        "predicted_eta": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "predicted_p10": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "predicted_p90": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "live_eta": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "description": "An active (planned or flying) flight. predicted_p10/p90 are the AI's likely arrival range; live_eta is the current estimate from the live position (null when not computable)."
+    },
+    "flight_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chosen",
+        "alternative",
+        "alternative_reason",
+        "difference_s"
+      ],
+      "properties": {
+        "chosen": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "is_recommended",
+            "is_shortest",
+            "predicted_arrival",
+            "actual_arrival",
+            "travel_time_s"
+          ],
+          "properties": {
+            "is_recommended": {
+              "type": "boolean"
+            },
+            "is_shortest": {
+              "type": "boolean"
+            },
+            "predicted_arrival": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "actual_arrival": {
+              "$ref": "common.schema.json#/$defs/timestamp"
+            },
+            "travel_time_s": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "alternative": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "role",
+                "is_recommended",
+                "is_shortest",
+                "travel_time_s",
+                "simulated"
+              ],
+              "properties": {
+                "role": {
+                  "enum": [
+                    "shortest",
+                    "recommended",
+                    "next_best"
+                  ],
+                  "description": "why this option was simulated: the shortest path (the chosen one was the recommended), the recommended option (the chosen one was the shortest), or the best other option (the chosen one was both)"
+                },
+                "is_recommended": {
+                  "type": "boolean"
+                },
+                "is_shortest": {
+                  "type": "boolean"
+                },
+                "travel_time_s": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "simulated": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "difference_s": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "alternative.travel_time_s - chosen.travel_time_s (positive: the chosen route was faster); null when there is no alternative"
+        },
+        "alternative_reason": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 200
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "why there is no alternative (null when there is one)"
+        }
+      },
+      "description": "After landing: the chosen flight against the same flight simulated on the other route."
     }
   }
 }

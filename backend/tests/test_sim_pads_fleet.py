@@ -3,7 +3,7 @@ import pytest
 
 from aerolink.network import Network
 from aerolink.sim import pads as padlib
-from aerolink.sim.fleet import choose_destination, create_fleet, home_sites
+from aerolink.sim.fleet import choose_destination, create_fleet
 from aerolink.sim.state import PadState
 
 
@@ -74,11 +74,9 @@ def test_leave_queue():
 def test_default_fleet_composition_and_homes(fl_network: Network):
     pads = padlib.init_pads(fl_network)
     fleet = create_fleet(fl_network, pads, np.random.default_rng(1))
-    assert len(fleet) == 10
-    assert sum(a.vehicle_type == "passenger" for a in fleet.values()) == 7
-    assert sum(a.vehicle_type == "medical" for a in fleet.values()) == 3
+    assert len(fleet) == 7
     for ac in fleet.values():
-        assert ac.home_node in home_sites(fl_network, ac.vehicle_type)
+        assert ac.home_node in fl_network.destinations()
         assert ac.status == "parked" and ac.current_node == ac.home_node
         assert ac.aircraft_id in pads[ac.home_node].occupants
     for p in pads.values():
@@ -108,8 +106,8 @@ def test_fleet_rng_streams_are_independent(fl_network: Network):
 
 
 def test_fleet_overflow_is_rejected(fl_network: Network):
-    n_pads = sum(padlib.init_pads(fl_network)[s].capacity for s in fl_network.nodes_for("passenger"))
-    create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0), passenger=n_pads, medical=0)
+    n_pads = sum(padlib.init_pads(fl_network)[s].capacity for s in fl_network.destinations())
+    create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0), passenger=n_pads)
     with pytest.raises(ValueError):
         create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0), passenger=n_pads + 1)
     with pytest.raises(ValueError):
@@ -117,31 +115,31 @@ def test_fleet_overflow_is_rejected(fl_network: Network):
 
 
 def test_empty_fleet(fl_network: Network):
-    assert create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0), 0, 0) == {}
+    assert create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0), 0) == {}
 
 
-def test_no_sites_for_type_is_rejected(line_network: Network):
+def test_no_destination_sites_is_rejected():
     from conftest import make_network, site
 
-    net = make_network({"a": site(28, -81, ["passenger"])}, [])
+    net = make_network({"h": site(28, -81, ["medical"], kind="helipad")}, [])
     with pytest.raises(ValueError):
-        create_fleet(net, padlib.init_pads(net), np.random.default_rng(0), passenger=0, medical=1)
+        create_fleet(net, padlib.init_pads(net), np.random.default_rng(0), passenger=1)
 
 
-def test_choose_destination_never_current_and_type_valid(fl_network: Network):
+def test_choose_destination_never_current_and_valid(fl_network: Network):
     f = create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0))
     rng = np.random.default_rng(0)
     for ac in f.values():
         for _ in range(50):
             d = choose_destination(fl_network, ac, rng)
             assert d is not None
-            assert d != ac.current_node and ac.vehicle_type in fl_network.serves(d)
+            assert d != ac.current_node and d in fl_network.destinations()
 
 
 def test_choose_destination_return_home(fl_network: Network):
     f = create_fleet(fl_network, padlib.init_pads(fl_network), np.random.default_rng(0))
     ac = f["sim-p00"]
-    ac.current_node = next(n for n in fl_network.nodes_for("passenger") if n != ac.home_node)
+    ac.current_node = next(n for n in fl_network.destinations() if n != ac.home_node)
     rng = np.random.default_rng(0)
     assert all(choose_destination(fl_network, ac, rng, 1.0) == ac.home_node for _ in range(10))
     ac.current_node = ac.home_node
@@ -152,5 +150,5 @@ def test_choose_destination_none_when_single_site():
     from conftest import make_network, site
 
     net = make_network({"a": site(28, -81, ["passenger"])}, [])
-    f = create_fleet(net, padlib.init_pads(net), np.random.default_rng(0), 1, 0)
+    f = create_fleet(net, padlib.init_pads(net), np.random.default_rng(0), 1)
     assert choose_destination(net, f["sim-p00"], np.random.default_rng(0)) is None

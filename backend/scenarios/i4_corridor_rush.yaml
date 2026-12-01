@@ -11,7 +11,7 @@
 #   The sim's own diurnal shape puts 8.8% of a day's trips in the peak hour (sim.demand.diurnal_rate_per_hour,
 #   default peaks) -> ~36 departures an hour region-wide at the peak.
 # * Fleet: aircraft needed = departures per hour x block time. Block time is ~0.55 h for 70-100 km legs
-#   (flight, landing, 4-minute turnaround) -> ~20 aircraft; 22 allows ~10% spare. Medical: 3, as in i4_peak.
+#   (flight, landing, 4-minute turnaround) -> ~20 aircraft; 22 allows ~10% spare.
 # * Shuttles: ~31 scheduled departures an hour, about 85% of the 36 an hour peak, the rest being random trips.
 #   All legs fit one battery with the 20% reserve (energy 0.47 to 0.62; sim/energy.py).
 #     ev-parramore <-> ev-suntrax every 480 s each way (7.5 an hour each way): the busiest I-4 pair, 70 km
@@ -29,11 +29,8 @@ duration_s: 3600
 dt_s: 1.0
 fleet:
   passenger: 22
-  medical: 3
 pad_turnaround_time_s: 240
 max_hold_s: 600
-suggestion_acceptance_rate: 1.0
-destination_change_probability: 0.02
 cruise_speed_sigma: 0.03
 route_options: 3
 demand:
@@ -43,7 +40,6 @@ demand:
   evening_peak_hour: 18.0
   peak_width_h: 1.0
   return_home_probability: 0.5
-  medical_dispatch_mean_interval_s: 1200
 wind:
   speed_mps: 6.0
   direction_deg: 270.0

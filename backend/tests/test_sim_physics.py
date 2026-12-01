@@ -10,11 +10,10 @@ from aerolink.sim.state import AircraftState, SimPosition, WindField
 CALM = WindField(speed_mps=0.0, gust_fraction=0.0)
 
 
-def make_ac(net: Network, path: list[str], speed: float = 60.0, vtype="passenger") -> AircraftState:
+def make_ac(net: Network, path: list[str], speed: float = 60.0) -> AircraftState:
     n0 = net.nodes[path[0]]
     ac = AircraftState(
         aircraft_id="t-1",
-        vehicle_type=vtype,
         home_node=path[0],
         status="climbing",
         current_node=None,

@@ -1,390 +1,527 @@
-"""HTTP API (ARCHITECTURE §11.1), served behind Caddy at /api. Response shapes (the web map reads these):
+"""HTTP API (PLAN-Simplify §4.2), served behind Caddy at ``/api``. Request and response bodies of the contract
+messages are the v5 models in ``aerolink.contracts``; the others are described on their endpoint.
 
-``GET /healthz``  ``{ok, mqtt, stats}``
-``GET /api/state``  ``{aircraft: [{id, callsign (a unit's registry callsign; SIM-P03 for sim-p03; else the id),
-    source: "aircraft"|"sim", vehicle_type, lat, lon, alt_msl_m,
-    ground_speed_mps, course_deg, timestamp, online, off_route, flight_status|null,
-    last_fix_age_s, stale (no fix for more than 5 s),
-    on_ground (parked on a pad: stationary, level and no active flight; not part of the telemetry schema)}], method}``
-``GET /api/flights?active=``  planned flights: ``[{flight_id, aircraft_id, source, request_id, route_id, vehicle_type,
-    path: [node], destination, departure_s, eta_by_node: {node: unix s}, status, updated_at,
-    eta_p10, eta_p50, eta_p90 (epoch s: predicted arrival at the destination, waits included, as last recorded),
-    prediction_history: [{t, eta_p50, eta_p90, reason}] (max 20)}]``. An entry is appended when a forecast refresh
-    moves the destination ETA by more than 30 s, or when a new flight appears on nodes this flight shares (reason
-    then names it, e.g. "medical flight sim-m00 planned on shared nodes"); the first entry is the initial estimate.
-``GET /api/airspace``  FeatureCollection: the corridor network (nodes, edges) plus the blocking no-go volumes
-    (Polygon/MultiPolygon features of ``constraints-fl.geojson`` with ``blocks`` and ``in_focus_region``; their own
-    properties: id, name, type, floor_m, ceiling_m, floor_ft, ceiling_ft, ...; coordinates rounded to 5 decimals)
-    marked ``properties.layer == "no_go"``. Built once at startup (~0.2 MB).
-``POST /api/plan``  body ``{vehicle_type, destination_node, origin_node? | lat+lon}`` -> a contract ``route-response``
-    (never recorded as a flight). Uses the active method and forecaster.
-``GET|PUT /api/method``  ``{method: "classical"|"aerolink"}``
-``GET|PUT /api/forecaster``  ``{forecaster: "cv"|"chronos"|"aerolink-gbm"}``; 503 if that model cannot be loaded.
-``GET /api/models``  ``{default_method, default_forecaster, method, forecaster, models: [{name, version, loaded, seed,
-    sha256, load_time_s, loaded_at, error, eval: {...}}]}``
-``GET /api/eval``  ``{scenarios: <M4 runs>, ablations: {summary: [...], runs: [...]}|null}`` (``m5_ablations`` is the
-    same object under its old name).
-``GET /api/traffic``  ``{forecast_time, steps_min: [0, 5, ... 45], nodes: {id: {levels: [low|moderate|heavy x 10],
-    by_minute: {"0", "15", "30", "45"}, now, in_15_min, in_30_min, in_45_min}}, edges: {"u->v": same},
-    cones: GeoJSON FeatureCollection, cone_steps: [...]}``. An edge is as busy as the busier of its ends.
-    ``cones`` has one Polygon per planned/airborne flight, properties ``{flight_id, aircraft_id, status,
-    vehicle_type, horizon_min: 45}``: a ribbon along the route through the p50 positions at +0..+45 min, as wide as
-    the p10-p90 spread (at least 100 m). ``cone_steps`` is the data behind it: ``[{aircraft_id, flight_id, status,
-    vehicle_type, path, steps: [{min, p10: [lat, lon], p50, p90}]}]``; p10/p90 are the least/most progressed
-    position along the route (the uncertainty of the planned ETAs).
-``GET /api/devices/{id}/traffic``  pilot session; the same body as ``/api/traffic`` (U-API §5).
-``GET /api/scenarios``  ``{scenarios: [name...], current: name|null}`` from ``backend/scenarios/*.yaml``.
-``GET|PUT /api/scenario``  ``{scenario, available: [...]}``; PUT validates against ``backend/scenarios/*.yaml`` (422).
-``GET /api/devices``, ``/api/route-requests/{id}``, ``/api/aircraft/{id}/telemetry``: as before, plus (E6.9, additive)
-    per device ``status`` (healthy|degraded|offline), ``status_reasons`` ([no_gnss_fix|weak_signal|health_stale]),
-    ``health`` (latest v4.1 health message or null), ``health_age_s``, ``age_s`` (since the unit's last message),
-    ``stale`` (no message for 10 s). Telemetry rows carry ``segment_id`` (unix ms; trails never join across it).
-``GET /healthz``  ``{ok, mqtt, state: ok|warn|fail|starting, stats}``: cheap; ``?deep=1`` adds ``watchdogs``:
-    ``[{name, state, value, threshold, detail, since, checked_at}]``,
-    one each for mqtt, forecast, simulator, adsb, database, models.
-``GET /api/alerts?since=ISO&kind=a,b&unacked=1&limit=`` events newest first; ``POST /api/alerts/{id}/ack`` (operator
-    = the logged-in operator); ``WS /ws/ops`` pushes ``alert``, ``ack``, ``watchdog`` (ops.py).
-``POST /api/auth/login|logout``, ``GET /api/auth/me``  operator login (auth.py). An operator session is required on
-    ``/api/ops/*``, ``/api/alerts*``, ``/ws/ops`` and ``PUT /api/method|forecaster|scenario``
-    (401 ``session_required``).
-    ``GET /api/devices`` rows carry the registry ``callsign`` (null for units registered before G2); ``/api/state``
-    aircraft carry the resolved one.
+Guards: **open** (no login), **ops** (Ops cookie), **pilot** (a screen paired to that aircraft), **ops|pilot** (either),
+**device** (``Authorization: Bearer <device token>`` of a unit, or the simulator ingest token). No credentials is 401
+``session_required``; a credential of the wrong kind, or for another aircraft, is 403 ``forbidden``. Errors are
+``{"detail": {"error": <code>, "message": <text>}}``.
+
+``/healthz`` and ``/readyz`` are in ``app.py``; login is in ``auth.py``, pairing in ``pilot.py``, the sockets in
+``live_ws.py``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
-from pathlib import Path
-from typing import Any, Literal
-from uuid import uuid4
+import math
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from aerolink.contracts import NodeId, VehicleType
-from aerolink.service.auth import require_operator
-from aerolink.service.auth import router as auth_router
-from aerolink.service.devices import callsign_map, callsign_of
-from aerolink.service.planner import CONE_STEPS_MIN, flight_plan
+from aerolink import contracts as c
+from aerolink.service import devices
+from aerolink.service.auth import err, ops_session
+from aerolink.service.disclaimer import disclaimer, record_ack
+from aerolink.service.pilot import (
+    Principal,
+    require_ops_only,
+    require_ops_or_pilot,
+    require_pilot,
+    require_pilot_of,
+    rt_of,
+)
+from aerolink.service.planner import ts
+from aerolink.service.runtime import Runtime
+from aerolink.sim.demo_flight import DemoFlightError, DemoFlightUnavailable
 
 router = APIRouter()
-router.include_router(auth_router)  # /api/auth/* (G2)
-STALE_FIX_S = 5.0
 log = logging.getLogger("aerolink.api")
 
-
-def svc(request: Request):
-    return request.app.state.service
-
-
-@router.get("/healthz")
-async def healthz(request: Request, deep: int = 0) -> dict:
-    """Process alive plus the overall watchdog state (cached). ``deep=1`` re-runs every watchdog and lists them."""
-    link, wd = request.app.state.link, getattr(request.app.state, "watchdogs", None)
-    out: dict[str, Any] = {
-        "ok": True,
-        "mqtt": bool(link and link.connected),
-        "state": wd.overall() if wd else "starting",
-        "stats": dict(svc(request).stats),
-    }
-    if deep and wd is not None:
-        out["watchdogs"] = await wd.evaluate()
-        out["state"] = wd.overall()
-    return out
+TELEMETRY_MAX_AGE = timedelta(minutes=5)  # a record older than this is rejected
+TELEMETRY_MAX_AHEAD = timedelta(seconds=30)  # a record stamped further ahead than this is rejected
 
 
-@router.get("/api/state")
-async def state(request: Request) -> dict:
-    s = svc(request)
-    out = []
-    now = s.clock()
-    names = await callsign_map(request.app.state)
-    for t in s.live.tracks.values():
-        m = t.last
-        age = max(0.0, (now - m.timestamp).total_seconds())
-        flight = s.flights.get(t.aircraft_id)
-        out.append(
-            {
-                "id": t.aircraft_id,
-                "callsign": callsign_of(t.aircraft_id, t.source, names),
-                "source": t.source,
-                "vehicle_type": m.vehicle_type,
-                "lat": m.position.lat,
-                "lon": m.position.lon,
-                "alt_msl_m": m.position.alt_msl_m,
-                "ground_speed_mps": m.motion.ground_speed_mps,
-                "course_deg": m.motion.course_deg,
-                "timestamp": m.timestamp,
-                "online": t.online,
-                "off_route": t.off_route,
-                "on_ground": t.on_ground,
-                "flight_status": flight["status"] if flight else None,
-                "last_fix_age_s": round(age, 1),
-                "stale": age > STALE_FIX_S,
-            }
+def dump(model: BaseModel) -> dict[str, Any]:
+    return model.model_dump(mode="json", by_alias=True)
+
+
+# --- open ---------------------------------------------------------------------------------------------------------
+@router.get("/api/disclaimer")
+async def get_disclaimer() -> dict[str, str]:
+    """The advisory texts both views show, with their version and the one-line banner."""
+    return disclaimer()
+
+
+class AckBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    version: str = Field(min_length=1, max_length=32)
+
+
+@router.post("/api/auth/ack", status_code=204)
+async def ops_ack(request: Request, body: AckBody, p: Principal = Depends(require_ops_only)) -> Response:
+    """The Ops user accepts the one-time AI disclaimer for this login session (``GET /api/auth/me`` shows it)."""
+    s = ops_session(request)
+    assert s is not None and p.ops
+    s.disclaimer_ack_version = body.version
+    record_ack(body.version, by=p.ops)
+    return Response(status_code=204)
+
+
+# --- network ------------------------------------------------------------------------------------------------------
+def network_geojson(rt: Runtime) -> dict[str, Any]:
+    """The committed corridor network as GeoJSON; every site is marked ``destination: true|false``."""
+    cached = rt.network_json
+    if cached is None:
+        data = json.loads(rt.settings.network_file.read_text())
+        dests = set(rt.planner.network.destinations())
+        for f in data["features"]:
+            if f["properties"].get("kind") == "node" and "waypoint" not in f["properties"].get("types", []):
+                f["properties"]["destination"] = f["properties"]["id"] in dests
+        cached = rt.network_json = data
+    return cached
+
+
+@router.get("/api/network")
+async def network(request: Request, _p: Principal = Depends(require_ops_or_pilot)) -> dict[str, Any]:
+    return network_geojson(rt_of(request))
+
+
+# --- telemetry in -----------------------------------------------------------------------------------------------------
+def sim_token(secret: str) -> str:
+    """The bearer token of ``sim.post`` (the hardware stand-in): derived from PAIRING_SECRET, never stored."""
+    return hmac.new(secret.encode(), b"aerolink-sim-ingest", hashlib.sha256).hexdigest() if secret else ""
+
+
+@router.post("/api/telemetry", status_code=202)
+async def post_telemetry(request: Request) -> dict[str, Any]:
+    """One telemetry v5 record or a batch of 1 to 100, from a unit: ``Authorization: Bearer <device token>``.
+
+    The records' ``aircraft_id`` must all be the token's aircraft (403). A batch is accepted or rejected as a whole
+    (422 with the validation errors). The simulator stand-in ``sim.post`` uses the simulator ingest token and may
+    post any aircraft except a registered ``unit``. Answer: 202 ``{accepted, dropped: {reason: count}}``.
+    """
+    rt = rt_of(request)
+    auth = request.headers.get("authorization", "")
+    token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+    if not token:
+        raise err(401, "token_required", "send Authorization: Bearer <device token>")
+    unit = await rt.store.aircraft_for_token(devices.token_digest(token))
+    sim_ok = bool(rt.settings.pairing_secret) and hmac.compare_digest(token, sim_token(rt.settings.pairing_secret))
+    if unit is None and not sim_ok:
+        raise err(401, "invalid_token", "unknown device token")
+    try:
+        payload = c.TelemetryPayload.model_validate_json(await request.body())
+    except ValidationError as e:
+        raise HTTPException(
+            422, {"error": "invalid_telemetry", "message": "telemetry failed validation", "errors": _errors(e)}
+        ) from e
+    records = payload.records
+    problems = telemetry_problems(rt, records, datetime.now(UTC))
+    if problems:
+        raise HTTPException(422, {"error": "invalid_telemetry", "message": problems[0]["message"], "errors": problems})
+    for rec in records:
+        if unit is not None and rec.aircraft_id != unit:
+            raise err(403, "wrong_aircraft", f"this token is for {unit}, not {rec.aircraft_id}")
+        if unit is None and rt.kind_of(rec.aircraft_id) == "unit":
+            raise err(403, "wrong_aircraft", f"{rec.aircraft_id} is a unit: it needs its own device token")
+    return rt.ingest(records)
+
+
+def _errors(e: ValidationError) -> list[dict[str, Any]]:
+    return [{"loc": [str(x) for x in d["loc"]], "message": d["msg"]} for d in e.errors()][:20]
+
+
+def network_bbox(rt: Runtime) -> tuple[float, float, float, float]:
+    """``(min_lat, min_lon, max_lat, max_lon)`` of the network (nodes and corridor geometry) plus the margin."""
+    if rt.bbox is None:
+        net = rt.planner.network
+        lats = [p["lat"] for p in net.nodes.values() if "lat" in p]
+        lons = [p["lon"] for p in net.nodes.values() if "lon" in p]
+        for e in net.edges.values():
+            lons += [g[0] for g in e.geometry]
+            lats += [g[1] for g in e.geometry]
+        lo_lat, hi_lat, lo_lon, hi_lon = min(lats), max(lats), min(lons), max(lons)
+        dlat = rt.settings.bbox_margin_m / 111_320.0
+        dlon = rt.settings.bbox_margin_m / (111_320.0 * math.cos(math.radians((lo_lat + hi_lat) / 2)))
+        rt.bbox = (lo_lat - dlat, lo_lon - dlon, hi_lat + dlat, hi_lon + dlon)
+    return rt.bbox
+
+
+def telemetry_problems(rt: Runtime, records: list[c.Telemetry], now: datetime) -> list[dict[str, Any]]:
+    """The reasons a batch is refused beyond the contract's own ranges (speed 0 to 150 m/s, heading 0 to <360 deg):
+    a position outside the network's area, a timestamp older than 5 min or more than 30 s ahead."""
+    lo_lat, lo_lon, hi_lat, hi_lon = network_bbox(rt)
+    out: list[dict[str, Any]] = []
+    for i, r in enumerate(records):
+        if not (lo_lat <= r.lat <= hi_lat and lo_lon <= r.lon <= hi_lon):
+            out.append({"loc": [str(i), "lat/lon"], "message": "position is outside the corridor network's area"})
+        if r.timestamp < now - TELEMETRY_MAX_AGE:
+            out.append({"loc": [str(i), "timestamp"], "message": "timestamp is more than 5 minutes old"})
+        elif r.timestamp > now + TELEMETRY_MAX_AHEAD:
+            out.append({"loc": [str(i), "timestamp"], "message": "timestamp is more than 30 seconds ahead"})
+    return out[:20]
+
+
+# --- routes and flights
+def _origin_of(rt: Runtime, aircraft_id: str) -> str | None:
+    track = rt.live.tracks.get(aircraft_id)
+    if rt.sim is not None and rt.sim.position_node(aircraft_id) and (track is None or track.grounded):
+        return rt.sim.position_node(aircraft_id)
+    return rt.planner.snap(track.last.lat, track.last.lon) if track else None
+
+
+@router.post("/api/routes")
+async def post_routes(request: Request, p: Principal = Depends(require_ops_or_pilot)) -> dict[str, Any]:
+    """Route request v5 -> route response v5: ranked options, the shortest path marked, ``T``, ``P``, ``lambda``, ``C``,
+    ETA, congestion per segment at the time the aircraft reaches it, and a template explanation. The origin is the
+    aircraft's own position. A pilot may only ask for its own aircraft; a destination that is not a site an aircraft
+    can fly to is a 422."""
+    rt = rt_of(request)
+    try:
+        body = c.RouteRequest.model_validate_json(await request.body())
+    except ValidationError as e:
+        raise HTTPException(
+            422, {"error": "invalid_request", "message": "bad route request", "errors": _errors(e)}
+        ) from e
+    if p.pilot and not p.ops:
+        require_pilot_of(p, body.aircraft_id)
+    if body.aircraft_id not in rt.aircraft and body.aircraft_id not in rt.live.tracks:
+        raise err(404, "unknown_aircraft", f"{body.aircraft_id} is not a known aircraft")
+    if body.destination_node not in rt.planner.network.destinations():
+        if body.destination_node not in rt.planner.network.nodes:
+            raise err(422, "unknown_site", f"{body.destination_node} is not a site of the network")
+        raise err(422, "not_a_destination", f"{body.destination_node} is not a site an aircraft can fly to")
+    origin = _origin_of(rt, body.aircraft_id)
+    if origin == body.destination_node:
+        raise err(422, "same_origin_destination", f"{body.aircraft_id} is already at {body.destination_node}")
+    resp = await asyncio.to_thread(
+        rt.planner.plan_v5,
+        request_id=body.request_id,
+        aircraft_id=body.aircraft_id,
+        origin=origin,
+        destination=body.destination_node,
+        now=datetime.now(UTC),
+        planned=rt.plans(),
+    )
+    data = dump(resp)
+    try:
+        await rt.store.save_route_request(str(body.request_id), body.aircraft_id, origin, body.destination_node, data)
+    except Exception:  # noqa: BLE001 - a repeated request id: serve the stored answer, never recompute
+        stored = await rt.store.get_route_request(str(body.request_id))
+        if stored is not None and stored["aircraft_id"] == body.aircraft_id:
+            return stored["response"]
+        raise err(409, "request_id_conflict", "request_id already belongs to another request") from None
+    return data
+
+
+@router.post("/api/flights", status_code=201)
+async def post_flight(request: Request, p: Principal = Depends(require_ops_or_pilot)) -> dict[str, Any]:
+    """Route selection v5 (the option the pilot picked) -> the planned ``flight``. Pilot of that aircraft only. For an
+    idle demo aircraft the simulator flies the route one-way plus a counterfactual on the other route (it answers
+    within about 2 s); the flight is then ``flying`` and gets its ``result`` when it lands."""
+    rt = rt_of(request)
+    try:
+        sel = c.RouteSelection.model_validate_json(await request.body())
+    except ValidationError as e:
+        raise HTTPException(
+            422, {"error": "invalid_request", "message": "bad route selection", "errors": _errors(e)}
+        ) from e
+    require_pilot_of(p, sel.aircraft_id)
+    stored = await rt.store.get_route_request(str(sel.request_id))
+    if stored is None or stored["aircraft_id"] != sel.aircraft_id:
+        raise err(404, "unknown_route", "no such route request for this aircraft")
+    options = [c.RouteOption.model_validate(o, strict=False) for o in stored["response"].get("options", [])]
+    option = next((o for o in options if o.option_id == sel.option_id), None)
+    if option is None:
+        raise err(404, "unknown_route", "that option was not offered for this request")
+    existing = rt.active_flight_of(sel.aircraft_id)
+    if existing is not None:
+        if existing["option"]["option_id"] == str(option.option_id):
+            return dump(rt.flight_body(existing))
+        if existing["status"] == "flying":
+            raise err(409, "already_flying", "end the current flight first")
+        await rt.set_flight(existing["flight_id"], status="ended")  # a planned flight is replaced
+    kind = rt.kind_of(sel.aircraft_id)
+    if kind == "demo":
+        sim = rt.sim
+        if sim is None or not sim.can_fly(sel.aircraft_id):
+            raise err(409, "sim_unavailable", "the simulator is not running or this aircraft is busy")
+        alts = _alternatives(options, option)
+        try:
+            row = await sim.start_demo_flight(sel.aircraft_id, option, alts, str(sel.request_id))
+        except DemoFlightError as e:
+            raise err(422, "route_not_flyable", str(e)) from e
+        except DemoFlightUnavailable as e:
+            raise err(503, "demo_flight_unavailable", "the flight simulation failed or took too long: try again") from e
+        except RuntimeError as e:
+            raise err(409, "sim_unavailable", str(e)) from e
+    else:
+        row = await rt.add_flight(
+            aircraft_id=sel.aircraft_id,
+            source="pilot",
+            request_id=str(sel.request_id),
+            option=option,
+            departure_s=datetime.now(UTC).timestamp(),
+            status="planned",
         )
-    return {"aircraft": out, "method": s.planner.method}
+    return dump(rt.flight_body(row))
 
 
-@router.get("/api/devices")
-async def devices(request: Request) -> list[dict]:
-    s = svc(request)
-    now = s.clock()
-    return [{**d, **s.units.view(d["id"], bool(d["online"]), now)} for d in await s.store.list_devices()]
+def _alternatives(options: list[c.RouteOption], chosen: c.RouteOption) -> list[tuple[str, c.RouteOption]]:
+    """The options to simulate against the chosen one, best candidate first, with the role each would play.
+
+    Chosen is the recommended and not the shortest: the shortest path (role ``shortest``). Chosen is the shortest and
+    not the recommended: the recommended option (``recommended``). Chosen is both: the best other options in ranked
+    order (``next_best``); the first that can be flown is used.
+    """
+    others = [o for o in options if o.option_id != chosen.option_id and o.path != chosen.path]
+    if chosen.is_recommended and not chosen.is_shortest:
+        return [("shortest", o) for o in others if o.is_shortest][:1]
+    if chosen.is_shortest and not chosen.is_recommended:
+        return [("recommended", o) for o in others if o.is_recommended][:1]
+    return [("next_best", o) for o in others]
 
 
-@router.get("/api/flights")
-async def flights(request: Request, active: bool = False) -> list[dict]:
-    s = svc(request)
-    rows = await s.store.flights(active_only=active)
-    for r in rows:
-        st = s.eta_state.get(r["flight_id"])
-        if st is not None:
-            r.update(eta_p10=st["eta_p10"], eta_p50=st["eta_p50"], eta_p90=st["eta_p90"])
-            r["prediction_history"] = list(st["history"])
-        else:  # ended flights, or none estimated yet: the planned ETA with the forecast's minimum spread
-            eta = r["eta_by_node"].get(r["destination"])
-            r.update(eta_p10=eta and eta - 30.0, eta_p50=eta, eta_p90=eta and eta + 30.0, prediction_history=[])
-    return rows
-
-
-@router.get("/api/route-requests/{request_id}")
-async def route_request(request: Request, request_id: str) -> dict:
-    row = await svc(request).store.get_request(request_id)
+async def _flight_for(rt: Runtime, flight_id: str) -> dict[str, Any]:
+    try:
+        UUID(flight_id)
+    except ValueError:
+        raise err(404, "unknown_flight", "no such flight") from None
+    row = rt.flights.get(flight_id) or await rt.store.get_flight(flight_id)
     if row is None:
-        raise HTTPException(404, "unknown request_id")
+        raise err(404, "unknown_flight", "no such flight")
     return row
 
 
-@router.get("/api/aircraft/{aircraft_id}/telemetry")
-async def telemetry(request: Request, aircraft_id: str, limit: int = 600) -> list[dict]:
-    return await svc(request).store.telemetry_history(aircraft_id, min(limit, 3600))
+@router.post("/api/flights/{flight_id}/end")
+async def end_flight(flight_id: str, request: Request, p: Principal = Depends(require_pilot)) -> dict[str, Any]:
+    """End the flight (pilot of its aircraft only). A demo aircraft that has not landed goes back to idle on its origin
+    pad and no result is recorded."""
+    rt = rt_of(request)
+    row = await _flight_for(rt, flight_id)
+    require_pilot_of(p, row["aircraft_id"])
+    if row["status"] in ("planned", "flying"):
+        if rt.sim is not None and rt.kind_of(row["aircraft_id"]) == "demo":
+            await rt.sim.end_demo_flight(flight_id)
+        else:
+            await rt.set_flight(flight_id, status="ended")
+    return dump(rt.flight_body(rt.flights.get(flight_id) or await _flight_for(rt, flight_id)))
 
 
-def _round(c: Any) -> Any:
-    return [round(c[0], 5), round(c[1], 5)] if isinstance(c[0], int | float) else [_round(x) for x in c]
+@router.get("/api/flights/{flight_id}")
+async def get_flight(flight_id: str, request: Request, p: Principal = Depends(require_ops_or_pilot)) -> dict[str, Any]:
+    rt = rt_of(request)
+    row = await _flight_for(rt, flight_id)
+    if not p.ops:
+        require_pilot_of(p, row["aircraft_id"])
+    return dump(rt.flight_body(row))
 
 
-def build_airspace(settings) -> bytes:
-    """Corridor network + the blocking no-go volumes of the focus region, as one GeoJSON document."""
-    net = json.loads(Path(settings.network_file).read_text())
-    try:
-        constraints = json.loads(Path(settings.constraints_file).read_text())["features"]
-    except (OSError, ValueError, KeyError):
-        constraints = []
-    for f in constraints:
-        p = f.get("properties", {})
-        if p.get("blocks") and p.get("in_focus_region") and f["geometry"]["type"] in ("Polygon", "MultiPolygon"):
-            geom = {"type": f["geometry"]["type"], "coordinates": _round(f["geometry"]["coordinates"])}
-            net["features"].append({"type": "Feature", "properties": {**p, "layer": "no_go"}, "geometry": geom})
-    return json.dumps(net, separators=(",", ":")).encode()
-
-
-@router.get("/api/airspace")
-async def airspace(request: Request) -> Response:
-    cached = getattr(request.app.state, "airspace", None)
-    if cached is None:
-        cached = request.app.state.airspace = await asyncio.to_thread(build_airspace, svc(request).planner.settings)
-    return Response(cached, media_type="application/geo+json")
-
-
-class PlanBody(BaseModel):
-    vehicle_type: VehicleType
-    destination_node: NodeId
-    origin_node: NodeId | None = None
-    lat: float | None = None
-    lon: float | None = None
-
-
-@router.post("/api/plan")
-async def plan(request: Request, body: PlanBody) -> dict:
-    """Route options for the web page. Never recorded as a planned flight."""
-    s = svc(request)
-    origin = body.origin_node
-    if origin is None and body.lat is not None and body.lon is not None:
-        origin = s.planner.snap(body.lat, body.lon, body.vehicle_type)
-    resp = await asyncio.to_thread(
-        s.planner.plan,
-        request_id=uuid4(),
-        aircraft_id="web",
-        vehicle_type=body.vehicle_type,
-        origin=origin,
-        destination=body.destination_node,
-        now=s.clock(),
-        planned=[flight_plan(r) for r in s.flights.values()],
-    )
-    return resp.model_dump(mode="json")
-
-
-class MethodBody(BaseModel):
-    method: Literal["classical", "aerolink"]
-
-
-@router.get("/api/method")
-async def get_method(request: Request) -> dict:
-    return {"method": svc(request).planner.method}
-
-
-@router.put("/api/method")
-async def set_method(request: Request, body: MethodBody, _op: str = Depends(require_operator)) -> dict:
-    svc(request).planner.method = body.method
-    return {"method": body.method}
-
-
-class ForecasterBody(BaseModel):
-    forecaster: Literal["cv", "chronos", "aerolink-gbm"]
-
-
-@router.get("/api/forecaster")
-async def get_forecaster(request: Request) -> dict:
-    return {"forecaster": svc(request).planner.forecaster.name}
-
-
-@router.put("/api/forecaster")
-async def set_forecaster(request: Request, body: ForecasterBody, _op: str = Depends(require_operator)) -> dict:
-    s = svc(request)
-    try:  # a worker thread: loading a model the first time must not block the event loop
-        await asyncio.to_thread(s.planner.set_forecaster, body.forecaster)
-    except (FileNotFoundError, OSError, ImportError) as e:
-        raise HTTPException(503, f"{body.forecaster} cannot be loaded: {e}"[:300]) from e
-    s.stats["api_forecaster_set"] += 1
-    return {"forecaster": body.forecaster}
-
-
-@router.get("/api/models")
-async def models(request: Request) -> dict:
-    s = svc(request)
+# --- state and traffic
+@router.get("/api/state")
+async def state(request: Request, _p: Principal = Depends(require_ops_or_pilot)) -> dict[str, Any]:
+    """Aircraft (live) and active flights, the simulator state and the traffic-state estimate (aircraft per node
+    with their mean speed, parked aircraft per site against its pads)."""
+    rt = rt_of(request)
+    snap = rt.live_snapshot()
     return {
-        "default_method": s.planner.settings.method,
-        "default_forecaster": s.planner.settings.forecaster,
-        "method": s.planner.method,
-        "forecaster": s.planner.forecaster.name,
-        "models": s.planner.loaded_models,
-    }
-
-
-def _read_json(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError):
-        return None
-
-
-@router.get("/api/eval")
-async def eval_results(request: Request) -> dict[str, Any]:
-    """Offline evaluation: the M4 runs and the M5 ablation table, exactly as the eval scripts wrote them."""
-    d = svc(request).planner.settings.eval_dir
-    m4, m5 = _read_json(d / "m4-results.json"), _read_json(d / "m5-ablations.json")
-    if m4 is None and m5 is None:
-        raise HTTPException(404, "eval results not available")
-    return {
-        "scenarios": m4 if isinstance(m4, list) else (m4 or {}).get("scenarios", []),
-        "ablations": m5,
-        "m5_ablations": m5,
+        "server_time": snap.server_time.isoformat(),
+        "forecaster": snap.forecaster,
+        "degraded": snap.degraded,
+        "sim": dump(snap.sim),
+        "aircraft": [dump(a) for a in snap.aircraft],
+        "flights": [dump(f) for f in snap.flights],
+        "estimate": rt.estimate(),
     }
 
 
 @router.get("/api/traffic")
-async def traffic(request: Request) -> dict[str, Any]:
-    """Traffic levels +0..+45 min in 5-minute steps for every node and edge, and prediction cones."""
-    return traffic_payload(svc(request))
+async def traffic(request: Request, _p: Principal = Depends(require_ops_or_pilot)) -> dict[str, Any]:
+    """Current and predicted traffic level per corridor edge (now, in 15 min, in 30 min), as of the last forecast."""
+    return dump(rt_of(request).traffic_now())
 
 
-def traffic_payload(s) -> dict[str, Any]:
-    """The ``/api/traffic`` body. Shared with ``GET /api/devices/{id}/traffic`` (pilot phones, U-API §5)."""
-    t0 = s.clock().timestamp()
-    plan = s.planner
-    steps = [t0 + m * 60 for m in CONE_STEPS_MIN]
-
-    def entry(levels: list[str]) -> dict[str, Any]:
-        return {
-            "levels": levels,  # every 5 min (the web map reads this list)
-            "by_minute": {"0": levels[0], "15": levels[3], "30": levels[6], "45": levels[9]},  # U-API §1
-            "now": levels[0],
-            "in_15_min": levels[3],
-            "in_30_min": levels[6],
-            "in_45_min": levels[9],
-        }
-
-    node_levels = {n: [plan.level(s.forecast, n, t) for t in steps] for n in plan.network.nodes}
-    order = {"low": 0, "moderate": 1, "heavy": 2}
-    edges = {
-        f"{u}->{v}": entry(
-            [max(a, b, key=order.__getitem__) for a, b in zip(node_levels[u], node_levels[v], strict=True)]
+# --- aircraft registry (Ops)
+@router.get("/api/aircraft")
+async def list_aircraft(request: Request, _p: Principal = Depends(require_ops_only)) -> list[dict[str, Any]]:
+    """Pairable aircraft: id, callsign, kind (demo|unit), status (idle|paired|flying), paired screens, last fix and
+    ``pairing_url`` (the URL inside the QR; null when the code exists only as a hash: a unit, or a rotated code)."""
+    rt = rt_of(request)
+    out = []
+    for aid, row in sorted(rt.aircraft.items()):
+        track = rt.live.tracks.get(aid)
+        code = await _pairing_code(rt, await rt.store.get_aircraft(aid, secrets=True) or row)
+        out.append(
+            {
+                "id": aid,
+                "callsign": row["callsign"],
+                "kind": row["kind"],
+                "status": rt.status_of(aid, track),
+                "paired_screens": rt.screens.get(aid, 0),
+                "last_seen": track.last.timestamp.isoformat() if track else None,
+                "last_telemetry": dump(_telemetry_of(track)) if track else None,
+                "pairing_url": devices.pairing_url(_site(rt), aid, code) if code and _site(rt) else None,
+            }
         )
-        for (u, v) in plan.network.edges
-    }
-    flights = [
-        (r["aircraft_id"], r["status"], r["vehicle_type"], flight_plan(r))
-        for r in s.flights.values()
-        if r["status"] in ("planned", "active", "off_route")
-    ]
-    cone_steps = plan.cones(flights, t0)
-    age = round((s.clock() - s.forecast_at).total_seconds(), 1) if s.forecast_at else None
-    return {
-        "forecast_time": s.clock().isoformat(),
-        "forecast_age_s": age,  # seconds since the forecast loop last refreshed; stale if it fell behind
-        "stale": age is None or age > 3 * s.planner.settings.forecast_interval_s,
-        "steps_min": list(CONE_STEPS_MIN),
-        "nodes": {n: entry(lv) for n, lv in node_levels.items()},
-        "edges": edges,
-        "cones": {
-            "type": "FeatureCollection",
-            "features": [
-                {
-                    "type": "Feature",
-                    "properties": {
-                        "flight_id": c["flight_id"],
-                        "aircraft_id": c["aircraft_id"],
-                        "status": c["status"],
-                        "vehicle_type": c["vehicle_type"],
-                        "horizon_min": CONE_STEPS_MIN[-1],
-                    },
-                    "geometry": {"type": "Polygon", "coordinates": [plan.cone_polygon(c["steps"])]},
-                }
-                for c in cone_steps
-            ],
-        },
-        "cone_steps": cone_steps,
-    }
+    return out
+
+
+def _telemetry_of(track) -> c.Telemetry:
+    return track.last
+
+
+def _site(rt: Runtime) -> str:
+    return rt.settings.aerolink_site
+
+
+async def _pairing_code(rt: Runtime, row: dict[str, Any]) -> str | None:
+    """The code behind a QR: a demo aircraft's derived code (always); a unit's exists only as a hash."""
+    if row["kind"] == "demo" and rt.settings.pairing_secret:
+        return devices.demo_code(rt.settings.pairing_secret, row["id"], row.get("code_epoch") or 0)
+    return None
+
+
+@router.get("/api/aircraft/{aircraft_id}/qr")
+async def aircraft_qr(aircraft_id: str, request: Request, _p: Principal = Depends(require_ops_only)) -> Response:
+    """SVG QR code of ``{AEROLINK_SITE}/device/{id}?code={code}``. It contains the code: Ops only, never cached.
+    409 ``code_not_recoverable`` for a unit (its code exists only as a hash): rotate it."""
+    rt = rt_of(request)
+    row = await rt.store.get_aircraft(aircraft_id, secrets=True)
+    if row is None:
+        raise err(404, "unknown_aircraft", f"{aircraft_id} is not registered")
+    code = await _pairing_code(rt, row)
+    if code is None:
+        raise err(
+            409, "code_not_recoverable", "this aircraft's code is stored as a hash; rotate it to get a new QR code"
+        )
+    if not _site(rt):
+        raise err(409, "site_not_configured", "set AEROLINK_SITE: it goes into the QR code")
+    svg = devices.qr_svg(devices.pairing_url(_site(rt), aircraft_id, code))
+    return Response(svg, media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/aircraft/{aircraft_id}/rotate-code")
+async def rotate_code(aircraft_id: str, request: Request, _p: Principal = Depends(require_ops_only)) -> Response:
+    """New pairing code (a demo aircraft's next derived code, a unit's new random one stored as a hash); every screen of
+    the aircraft is signed out. The code and its QR are in the answer once: ``{aircraft_id, code, url, qr_svg}``."""
+    rt = rt_of(request)
+    if await rt.store.get_aircraft(aircraft_id) is None:
+        raise err(404, "unknown_aircraft", f"{aircraft_id} is not registered")
+    row = await rt.store.get_aircraft(aircraft_id)
+    assert row is not None
+    if row["kind"] == "demo":  # the next code in the derived sequence: always showable again
+        epoch = await rt.store.rotate_demo_code(aircraft_id)
+        assert epoch is not None
+        code: str | None = devices.demo_code(rt.settings.pairing_secret, aircraft_id, epoch)
+    else:
+        code = await devices.set_new_code(rt.store, aircraft_id)
+    assert code is not None
+    await rt.refresh_registry()
+    rt.changed.set()
+    url = devices.pairing_url(_site(rt) or "https://localhost", aircraft_id, code)
+    return JSONResponse(
+        {"aircraft_id": aircraft_id, "code": code, "url": url, "qr_svg": devices.qr_svg(url)},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# --- scenarios (Ops)
+def scenario_description(rt: Runtime, name: str) -> str:
+    """The first comment line of the scenario file (they open with a one-line description)."""
+    try:
+        for line in (rt.settings.scenarios_dir / f"{name}.yaml").read_text().splitlines():
+            if line.startswith("#") and line.strip("# ").strip():
+                return line.strip("# ").strip()
+    except OSError:
+        pass
+    return ""
 
 
 @router.get("/api/scenarios")
-async def scenarios(request: Request) -> dict:
-    cur = svc(request).scenario
-    names = scenarios_available(request)
-    return {"scenarios": names, "current": cur if cur in names else None}
+async def scenarios(request: Request, _p: Principal = Depends(require_ops_only)) -> dict[str, Any]:
+    """``{current, state, scenarios: [{name, description}]}``."""
+    rt = rt_of(request)
+    names = sorted(p.stem for p in rt.settings.scenarios_dir.glob("*.yaml"))
+    return {
+        "current": rt.sim.scenario_name if rt.sim else None,
+        "state": rt.sim.state if rt.sim else "disabled",
+        "scenarios": [{"name": n, "description": scenario_description(rt, n)} for n in names],
+    }
 
 
 class ScenarioBody(BaseModel):
-    scenario: str
-
-
-def scenarios_available(request: Request) -> list[str]:
-    return sorted(p.stem for p in svc(request).planner.settings.scenarios_dir.glob("*.yaml"))
-
-
-@router.get("/api/scenario")
-async def get_scenario(request: Request) -> dict:
-    return {"scenario": svc(request).scenario, "available": scenarios_available(request)}
+    model_config = ConfigDict(extra="ignore")
+    name: str | None = None
+    scenario: str | None = None  # accepted as an alias of ``name``
 
 
 @router.put("/api/scenario")
-async def set_scenario(request: Request, body: ScenarioBody, _op: str = Depends(require_operator)) -> dict:
-    """Switch the live simulator: old simulated aircraft vanish now, the sim re-runs and replays the new one."""
-    s = svc(request)
-    available = scenarios_available(request)
-    if body.scenario not in available:
-        raise HTTPException(422, f"unknown scenario {body.scenario!r}; choose from {available}")
-    link = request.app.state.link
-    if link is None:
-        raise HTTPException(503, "mqtt link not enabled")
-    s.scenario = body.scenario
-    gone = await s.reset_sim()
-    control = ("aerolink/sim/control/scenario", json.dumps({"scenario": body.scenario}).encode())
-    await link.publish([*gone, control])
-    s.stats["api_scenario_set"] += 1
-    return {"scenario": body.scenario, "available": available}
+async def put_scenario(
+    request: Request, body: ScenarioBody, _p: Principal = Depends(require_ops_only)
+) -> dict[str, Any]:
+    """Switch to a scenario, or restart the current one. Every scripted aircraft leaves, every flight ends and every
+    demo aircraft is back at its home pad, idle. 422 for an unknown scenario, 409 when the simulator is disabled."""
+    rt = rt_of(request)
+    if rt.sim is None:
+        raise err(409, "sim_disabled", "the in-process simulator is disabled (SIM_ENABLED=0)")
+    name = body.name or body.scenario
+    if not name or name not in rt.sim.scenario_names():
+        raise err(422, "unknown_scenario", f"{name!r} is not one of the scenarios")
+    await rt.sim.switch(name)
+    return {"scenario": name, "state": rt.sim.state}
+
+
+# --- evaluation (Ops)
+@router.get("/api/eval")
+async def eval_results(request: Request, _p: Principal = Depends(require_ops_only)) -> dict[str, Any]:
+    """Offline evaluation: ``eval-results/eval.json`` exactly as the eval harness wrote it."""
+    path = rt_of(request).settings.eval_dir / "eval.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise err(404, "eval_not_available", "no evaluation results are available") from None
+    return data if isinstance(data, dict) else {}
+
+
+@router.get("/api/predictions/accuracy")
+async def prediction_accuracy(request: Request, _p: Principal = Depends(require_ops_only)) -> dict[str, Any]:
+    """Live predictions against what happened, over the recent landed flights: ``{forecaster, n_flights, eta_mae_s,
+    eta_p90_abs_error_s, coverage, samples: [{flight_id, callsign, predicted_arrival, actual_arrival, error_s}]}``.
+    ``error_s`` = actual - predicted (positive: later than predicted); ``coverage`` is the share of flights that landed
+    inside the predicted p10 to p90 window. With ``SIM_SPEED`` above 1 flights land sooner than predicted."""
+    rt = rt_of(request)
+    samples, errors, inside = [], [], 0
+    for f in await rt.store.list_flights(limit=500):
+        if f["status"] == "landed" and f.get("landed_at_s"):
+            err_s = f["landed_at_s"] - f["predicted_eta_s"]
+            eta = f["option"]["eta"]
+            lo = datetime.fromisoformat(eta["p10"].replace("Z", "+00:00")).timestamp()
+            hi = datetime.fromisoformat(eta["p90"].replace("Z", "+00:00")).timestamp()
+            inside += lo <= f["landed_at_s"] <= hi
+            errors.append(abs(err_s))
+            samples.append(
+                {
+                    "flight_id": f["flight_id"],
+                    "callsign": rt.callsign_of(f["aircraft_id"]),
+                    "predicted_arrival": ts(f["predicted_eta_s"]).isoformat(),
+                    "actual_arrival": ts(f["landed_at_s"]).isoformat(),
+                    "error_s": round(err_s, 1),
+                }
+            )
+    errors.sort()
+    return {
+        "forecaster": rt.planner.forecaster.name,
+        "n_flights": len(samples),
+        "eta_mae_s": round(sum(errors) / len(errors), 1) if errors else None,
+        "eta_p90_abs_error_s": round(errors[min(len(errors) - 1, int(0.9 * len(errors)))], 1) if errors else None,
+        "coverage": round(inside / len(samples), 3) if samples else None,
+        "samples": samples[:200],
+    }

@@ -17,8 +17,8 @@ horizontally or ``min_vertical_separation_m`` vertically:
   changes at nodes, climbs and descents near sites, and corridors whose
   geometry overlaps without a shared node (18 edge pairs on central-fl-v1).
   Who gives way: a moving aircraft gives way to a stopped one; the aircraft
-  flying into the other gives way to the one ahead; otherwise passenger before
-  medical, then the one farther from the conflict, then the higher id. If the
+  flying into the other gives way to the one ahead; otherwise the one farther from
+  the conflict, then the higher id. If the
   one giving way cannot stop short of the conflict, the other aircraft also
   gives way, and they wait while the climbing or descending one reaches its level.
 * **Holding stack** (``stack_hold_distance_m``): the k-th aircraft queued for
@@ -366,8 +366,6 @@ class ConflictProbe:
         cb = -(math.sin(hb) * dx + math.cos(hb) * dy) / d  # b flying toward a
         if abs(ca - cb) > 0.5:
             return ca > cb
-        if a.vehicle_type != b.vehicle_type:
-            return a.vehicle_type == "passenger"
         mx, my = 0.5 * (pa.xs[k] + pb.xs[k]), 0.5 * (pa.ys[k] + pb.ys[k])
         da = math.hypot(mx - ax, my - ay)
         db = math.hypot(mx - bx, my - by)

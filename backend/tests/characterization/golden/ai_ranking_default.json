@@ -1,0 +1,90 @@
+{
+ "ev-lal>ev-water-st": [
+  {
+   "path": [
+    "ev-lal",
+    "wp-lakeland",
+    "wp-plant-city",
+    "wp-i4-i75",
+    "wp-downtown-tampa",
+    "ev-water-st"
+   ],
+   "total_s": 1197,
+   "eta_s": 2996,
+   "risk": 0.0
+  },
+  {
+   "path": [
+    "ev-lal",
+    "wp-lakeland",
+    "wp-bartow",
+    "wp-mulberry",
+    "wp-brandon",
+    "wp-downtown-tampa",
+    "ev-water-st"
+   ],
+   "total_s": 1776,
+   "eta_s": 3575,
+   "risk": 0.0
+  }
+ ],
+ "ev-suntrax>ev-water-st": [
+  {
+   "path": [
+    "ev-suntrax",
+    "wp-auburndale",
+    "wp-lakeland",
+    "wp-plant-city",
+    "wp-i4-i75",
+    "wp-downtown-tampa",
+    "ev-water-st"
+   ],
+   "total_s": 1625,
+   "eta_s": 3245,
+   "risk": 0.2437
+  },
+  {
+   "path": [
+    "ev-suntrax",
+    "wp-auburndale",
+    "wp-lakeland",
+    "wp-bartow",
+    "wp-mulberry",
+    "wp-brandon",
+    "wp-downtown-tampa",
+    "ev-water-st"
+   ],
+   "total_s": 2244,
+   "eta_s": 3834,
+   "risk": 0.2802
+  }
+ ],
+ "ev-suntrax>ev-orl": [
+  {
+   "path": [
+    "ev-suntrax",
+    "wp-auburndale",
+    "wp-i4-us27",
+    "wp-kissimmee",
+    "wp-orlando",
+    "ev-orl"
+   ],
+   "total_s": 1505,
+   "eta_s": 3171,
+   "risk": 0.1667
+  },
+  {
+   "path": [
+    "ev-suntrax",
+    "wp-auburndale",
+    "wp-i4-us27",
+    "wp-haines-city",
+    "wp-orlando",
+    "ev-orl"
+   ],
+   "total_s": 2108,
+   "eta_s": 3774,
+   "risk": 0.1667
+  }
+ ]
+}

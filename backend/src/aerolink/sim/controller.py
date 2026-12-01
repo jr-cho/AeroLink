@@ -3,12 +3,10 @@
 The controller now only owns the step order and public scripting API. All
 behaviour lives in:
 
-* ``Operator``: pad queues, medical dispatch
-* ``Pilot``: one per aircraft, route choice, suggestions, destination changes,
-  spacing, metering, energy
+* ``Operator``: pad queues, scheduled departures
+* ``Pilot``: one per aircraft, route choice, spacing, metering, energy
 
-This keeps later phases (E4 route engine, E5 off-route detection) from editing
-one large file.
+This keeps later phases (the route engine) from editing one large file.
 """
 
 from __future__ import annotations
@@ -16,7 +14,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from aerolink.contracts import VehicleType
 from aerolink.network import Network
 from aerolink.sim import pads as padlib
 from aerolink.sim.clock import SimClock
@@ -25,7 +22,7 @@ from aerolink.sim.operator import Operator
 from aerolink.sim.pilot import Pilot
 from aerolink.sim.separation import ConflictProbe, following_caps, reset_velocity_caps
 from aerolink.sim.spacing import SpacingMonitor
-from aerolink.sim.state import AircraftState, WorldState
+from aerolink.sim.state import WorldState
 from aerolink.sim.traffic import TrafficIndex
 from aerolink.sim.world_config import (
     BackgroundTrafficConfig,
@@ -39,39 +36,20 @@ from aerolink.sim.world_config import (
 class RouteAdvisor(Protocol):
     """What the simulator needs from a route service."""
 
-    def request_routes(self, origin: str, destination: str, vehicle_type: VehicleType, t_s: float) -> list[list[str]]:
+    def request_routes(self, origin: str, destination: str, t_s: float) -> list[list[str]]:
         """Candidate node paths, best first; empty if none."""
-        ...
-
-    def suggest(self, ac: AircraftState, from_node: str, t_s: float) -> list[str] | None:
-        """Optional reroute from ``from_node`` to the current destination."""
         ...
 
 
 class ShortestPathAdvisor:
-    """Offline advisor: k shortest paths; suggests the best path when it is
-    strictly shorter than the remainder of the current route."""
+    """Offline advisor: the k shortest paths (the baseline, config B0)."""
 
     def __init__(self, network: Network, k: int = 3):
         self.network = network
         self.k = k
 
-    def request_routes(self, origin: str, destination: str, vehicle_type: VehicleType, t_s: float) -> list[list[str]]:
-        return self.network.shortest_paths(origin, destination, vehicle_type=vehicle_type, k=self.k)
-
-    def suggest(self, ac: AircraftState, from_node: str, t_s: float) -> list[str] | None:
-        plan = ac.active_flight
-        if plan is None:
-            return None
-        paths = self.network.shortest_paths(from_node, plan.destination_node, vehicle_type=ac.vehicle_type, k=1)
-        if not paths:
-            return None
-        current = [from_node] + [leg.end_node for leg in ac.legs[ac.leg_index :]]
-        if paths[0] == current:
-            return None
-        if self.network.route_length_m(paths[0]) + 1e-6 >= self.network.route_length_m(current):
-            return None
-        return paths[0]
+    def request_routes(self, origin: str, destination: str, t_s: float) -> list[list[str]]:
+        return self.network.shortest_paths(origin, destination, k=self.k)
 
 
 @dataclass(frozen=True)
@@ -80,8 +58,6 @@ class ControllerConfig:
     start_local_hour: float = 7.0
     turnaround_s: float = padlib.DEFAULT_TURNAROUND_S
     max_hold_s: float = 600.0
-    suggestion_acceptance_rate: float = 1.0
-    destination_change_probability: float = 0.02
     cruise_speed_sigma: float = 0.03
     demand: DemandConfig = DemandConfig()
     world: WorldToggles = field(default_factory=WorldToggles)
@@ -90,7 +66,6 @@ class ControllerConfig:
     pad_booking: PadBookingConfig = field(default_factory=PadBookingConfig)
     background_traffic: BackgroundTrafficConfig = field(default_factory=BackgroundTrafficConfig)
     schedule: list = field(default_factory=list)
-    medical_incidents: list = field(default_factory=list)
 
     @property
     def background_traffic_aircraft(self):
@@ -142,15 +117,6 @@ class Controller:
             return False
         return self.pilots[aircraft_id]._depart_with_booking(destination, purpose="passenger")
 
-    def dispatch_medical(self, node_id: str) -> None:
-        """Scripted medical incident at ``node_id``."""
-        self.operator.dispatch_medical(node_id, scripted=True)
-
-    @property
-    def pending_dispatches(self) -> list[dict]:
-        """Backwards-compatible access to operator dispatch queue."""
-        return self.operator.pending_dispatches
-
     def step(self) -> None:
         dt = self.cfg.dt_s
         self.clock = self.clock.tick()
@@ -172,12 +138,6 @@ class Controller:
             )
         else:
             self.operator.handle_schedule(lambda *args, **kwargs: None)
-        self.operator.medical_demand()
-        self.operator.resolve_dispatches(
-            lambda ac, node, purpose, dispatch_t, **kw: self.pilots[ac.aircraft_id]._depart_with_booking(
-                node, purpose=purpose, dispatch_t=dispatch_t, **kw
-            )
-        )
 
         toggles = self.cfg.world
         separation_cfg = self.cfg.separation if toggles.separation else None
@@ -196,6 +156,8 @@ class Controller:
         for aid in sorted(self.world.aircraft):
             ac = self.world.aircraft[aid]
             pilot = self.pilots[aid]
+            if ac.demo:
+                continue  # idle demo aircraft: never dispatched by the scripted simulation
             if ac.status == "parked":
                 pilot.parked()
             elif ac.status == "turnaround":

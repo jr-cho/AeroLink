@@ -1,8 +1,7 @@
 """Simulated pilot behaviour (PLAN E3.3 T0 / T1).
 
-A pilot is an agent that is assigned to one aircraft. It makes route choices,
-accepts reroute suggestions, may change destination, and later handles spacing,
-arrival metering and energy reserve decisions. All randomness is drawn from the
+A pilot is an agent that is assigned to one aircraft. It makes route choices
+and handles spacing, arrival metering and energy reserve decisions. All randomness is drawn from the
 aircraft's own RNG stream.
 """
 
@@ -19,8 +18,6 @@ from aerolink.sim.events import (
     DEPARTURE,
     DEPARTURE_RELEASED,
     DEPARTURE_WAIT,
-    DESTINATION_CHANGE,
-    DESTINATION_CHANGE_REJECTED,
     DIVERSION,
     DIVERSION_UNAVAILABLE,
     HOLD_START,
@@ -30,17 +27,17 @@ from aerolink.sim.events import (
     READY,
     ROUTE_UNAVAILABLE,
     STAND_IN,
-    SUGGESTION,
     TRIP_REJECTED,
 )
 from aerolink.sim.fleet import choose_destination, pad_position
 from aerolink.sim.physics import PAD_ALT_M, advance, build_legs, directional_alt_m
-from aerolink.sim.reach import ROUTE_RETRY_S, can_get_home, fits, path_fits
+from aerolink.sim.reach import ROUTE_RETRY_S, fits, path_fits
 from aerolink.sim.separation import stack_hold_distance_m
 from aerolink.sim.spacing import horizontal_m
 from aerolink.sim.state import AIRBORNE, AircraftState, FlightLeg, FlightPlan, FlightPurpose, WorldState
 from aerolink.sim.telemetry import seeded_uuid
-from aerolink.vehicle import vehicle_cfg
+from aerolink.sim.world_config import slowdown_factor
+from aerolink.vehicle import VEHICLE
 
 EMERGENCY_MARGIN_SOC = 0.02  # charge kept beyond the diversion's estimate (it is conservative, but not exact)
 
@@ -89,7 +86,7 @@ class Pilot:
     # ---------------------------------------------------------------- departures
     def init_demand(self) -> None:
         ac = self.ac
-        if ac.vehicle_type == "passenger" and ac.next_trip_s is None:
+        if not ac.demo and ac.next_trip_s is None:
             ac.next_trip_s = sample_next_trip_s(0.0, self.cfg.start_local_hour, ac.rng, self.cfg.demand)
 
     def clear_off(self) -> None:
@@ -175,7 +172,7 @@ class Pilot:
         """The shortest route fits a full battery but not the current charge: wait and charge."""
         ac = self.ac
         assert ac.current_node is not None
-        paths = self.network.shortest_paths(ac.current_node, destination, vehicle_type=ac.vehicle_type, k=1)
+        paths = self.network.shortest_paths(ac.current_node, destination, k=1)
         return bool(paths) and not self._path_fits(paths[0])
 
     def _wait_for_charge(self, destination: str) -> None:
@@ -190,42 +187,27 @@ class Pilot:
         ac = self.ac
         if ac.scheduled_until_s is not None and ac.scheduled_until_s > self.world.t:
             return  # reserved for a scheduled leg that is waiting for a pad slot
-        if ac.vehicle_type == "passenger":
-            if ac.next_trip_s is None or ac.next_trip_s > self.world.t:
-                return
-            if not self.ready_to_leave():
-                return  # the trip stays due; retried next step
-            dest = ac.pending_destination or choose_destination(
-                self.network,
-                ac,
-                ac.rng,
-                self.cfg.demand.return_home_probability,
-                self.cfg.energy if self.cfg.world.energy else None,
-            )
-            if dest is not None and self._needs_charge(dest):
-                self._wait_for_charge(dest)
-                return  # the trip stays due until the battery can fly it
-            ac.pending_destination = None
-            first_failure = ac.retry_at_s is None
-            ok = dest is not None and self._depart_with_booking(dest, purpose="passenger", request_t=ac.next_trip_s)
-            ac.next_trip_s = sample_next_trip_s(self.world.t, self.cfg.start_local_hour, ac.rng, self.cfg.demand)
-            if not ok:
-                if first_failure:
-                    self.log(TRIP_REJECTED, destination=dest)
-        elif ac.current_node != ac.home_node:
-            if ac.retry_at_s is not None and self.world.t < ac.retry_at_s:
-                return
-            if not self.ready_to_leave():
-                return
-            if self._needs_charge(ac.home_node):
-                self._wait_for_charge(ac.home_node)
-                return
-            ac.pending_destination = None
-            first_failure = ac.retry_at_s is None
-            if self._depart_with_booking(ac.home_node, purpose="medical_return", log_unavailable=first_failure):
-                ac.retry_at_s = None
-            else:
-                ac.retry_at_s = self.world.t + ROUTE_RETRY_S
+        if ac.next_trip_s is None or ac.next_trip_s > self.world.t:
+            return
+        if not self.ready_to_leave():
+            return  # the trip stays due; retried next step
+        dest = ac.pending_destination or choose_destination(
+            self.network,
+            ac,
+            ac.rng,
+            self.cfg.demand.return_home_probability,
+            self.cfg.energy if self.cfg.world.energy else None,
+        )
+        if dest is not None and self._needs_charge(dest):
+            self._wait_for_charge(dest)
+            return  # the trip stays due until the battery can fly it
+        ac.pending_destination = None
+        first_failure = ac.retry_at_s is None
+        ok = dest is not None and self._depart_with_booking(dest, purpose="passenger", request_t=ac.next_trip_s)
+        ac.next_trip_s = sample_next_trip_s(self.world.t, self.cfg.start_local_hour, ac.rng, self.cfg.demand)
+        if not ok:
+            if first_failure:
+                self.log(TRIP_REJECTED, destination=dest)
 
     def _depart_with_booking(
         self,
@@ -243,14 +225,14 @@ class Pilot:
         booking_cfg = self.cfg.pad_booking if self.cfg.world.pad_booking else None
         if booking_cfg is not None:
             # Estimate a rough ETA using the advisor's best path and nominal speed.
-            offered = self.advisor.request_routes(origin, destination, ac.vehicle_type, self.world.t)
+            offered = self.advisor.request_routes(origin, destination, self.world.t)
             paths = [p for p in offered if self._path_fits(p)]
             if not paths:
                 if log_unavailable:
                     self.log(ROUTE_UNAVAILABLE, origin=origin, destination=destination)
                 return False
             path = paths[0]
-            cruise = vehicle_cfg(ac.vehicle_type).cruise_speed_mps
+            cruise = VEHICLE.cruise_speed_mps
             eta = self.world.t + self.network.route_length_m(path) / cruise
             slot = self._book_arrival_slot(destination, eta)
             if slot is None:
@@ -309,11 +291,11 @@ class Pilot:
         """Best-case flight time estimate to ``destination`` at ``t_depart``."""
         origin = self.ac.current_node
         assert origin is not None
-        paths = self.advisor.request_routes(origin, destination, self.ac.vehicle_type, t_depart)
+        paths = self.advisor.request_routes(origin, destination, t_depart)
         paths = [p for p in paths if self._path_fits(p)]
         if not paths:
             return 0.0
-        return self.network.route_length_m(paths[0]) / vehicle_cfg(self.ac.vehicle_type).cruise_speed_mps
+        return self.network.route_length_m(paths[0]) / VEHICLE.cruise_speed_mps
 
     def _book_arrival_slot(self, destination: str, eta: float) -> tuple[str, float, float] | None:
         """Book a pad slot around ``eta``. Returns (pad_id, t_start, t_end) or None."""
@@ -355,7 +337,7 @@ class Pilot:
         assert origin is not None
         if not self.ready_to_leave():
             return False
-        offered = self.advisor.request_routes(origin, destination, ac.vehicle_type, self.world.t)
+        offered = self.advisor.request_routes(origin, destination, self.world.t)
         paths = [p for p in offered if self._path_fits(p)]
         request_id = seeded_uuid(self.world.rng)
         if not paths:
@@ -366,7 +348,7 @@ class Pilot:
         # store the B1-style prediction if the advisor exposes one.
         predicted: dict = {}
         if hasattr(self.advisor, "predict"):
-            b1_option = self.advisor.predict(origin, destination, ac.vehicle_type, self.world.t)
+            b1_option = self.advisor.predict(origin, destination, self.world.t)
             b1_option = [p for p in b1_option if self._path_fits(p.path)]
             chosen = next((o for o in b1_option if o.path == path), b1_option[0] if b1_option else None)
             predicted_total_s = chosen.total_predicted_s if chosen else None
@@ -374,7 +356,7 @@ class Pilot:
                 predicted = self._prediction(chosen)
         else:
             predicted_total_s = None
-        cruise = vehicle_cfg(ac.vehicle_type).cruise_speed_mps
+        cruise = VEHICLE.cruise_speed_mps
         sigma = self.cfg.cruise_speed_sigma
         if planned_speeds is None:
             planned_speeds = [
@@ -386,9 +368,6 @@ class Pilot:
                 planned_speeds = self._metered_speeds(path, planned_speeds, pad_booking[1])
             ac.booked_slot = pad_booking
         legs = self._legs(path, planned_speeds)
-        change_at = None
-        if purpose == "passenger" and len(path) > 2 and ac.rng.random() < self.cfg.destination_change_probability:
-            change_at = int(ac.rng.integers(1, len(path) - 1))
         plan = FlightPlan(
             flight_id=seeded_uuid(self.world.rng),
             request_id=request_id,
@@ -398,7 +377,6 @@ class Pilot:
             departure_time=self.world.t,
             eta_by_node=self._etas(legs, self.world.t),
             purpose=purpose,
-            destination_change_at=change_at,
             dispatch_t=dispatch_t,
             flown=[origin],
         )
@@ -473,7 +451,7 @@ class Pilot:
         met even at the speed limits, the original speeds are returned (the
         aircraft will hold on arrival or re-book).
         """
-        vehicle = vehicle_cfg(self.ac.vehicle_type)
+        vehicle = VEHICLE
         min_speed = vehicle.min_cruise_speed_mps
         max_speed = vehicle.max_cruise_speed_mps
         route_m = self.network.route_length_m(path)
@@ -544,7 +522,7 @@ class Pilot:
         if ac.landing_until_s is not None and self.world.t < ac.landing_until_s:
             # Hover/landing drain while on final descent.
             if self.cfg.world.energy:
-                vehicle = vehicle_cfg(ac.vehicle_type)
+                vehicle = VEHICLE
                 ac.battery_soc = max(0.0, ac.battery_soc - vehicle.hover_soc_per_s * self.cfg.dt_s)
             return
         plan = ac.active_flight
@@ -564,8 +542,6 @@ class Pilot:
             "purpose": plan.purpose,
             "flight_time_s": round(self.world.t - plan.departure_time, 6),
             "diverted": plan.diverted,
-            "destination_changed": plan.destination_changed,
-            "accepted_suggestion": plan.accepted_suggestion,
         }
         if plan.dispatch_t is not None:
             data["response_time_s"] = round(self.world.t - plan.dispatch_t, 6)
@@ -596,7 +572,7 @@ class Pilot:
         if energy_cfg is None:
             ac.battery_soc = 1.0
         self.log(READY, node=ac.current_node)
-        if ac.vehicle_type == "passenger" and ac.next_trip_s is not None and ac.next_trip_s < self.world.t:
+        if ac.next_trip_s is not None and ac.next_trip_s < self.world.t:
             ac.next_trip_s = self.world.t
 
     # ---------------------------------------------------------------- holding
@@ -607,7 +583,7 @@ class Pilot:
         energy_cfg = self.cfg.energy if self.cfg.world.energy else None
         if energy_cfg is not None:
             # Hover drain while holding.
-            vehicle = vehicle_cfg(ac.vehicle_type)
+            vehicle = VEHICLE
             ac.battery_soc = max(0.0, ac.battery_soc - vehicle.hover_soc_per_s * self.cfg.dt_s)
             from aerolink.sim.energy import nearest_alternate_energy
 
@@ -637,16 +613,16 @@ class Pilot:
         plan = ac.active_flight
         if leg is None or plan is None:
             return None
-        vehicle = vehicle_cfg(ac.vehicle_type)
+        vehicle = VEHICLE
         back_node, back_m = leg.start_node, ac.distance_along_edge_m
         best: tuple[float, str, list[str]] | None = None
-        for site in sorted(self.network.nodes_for(ac.vehicle_type)):
+        for site in sorted(self.network.destinations()):
             if site == plan.destination_node or not self.world.pads[site].has_free_slot():
                 continue
             if site == back_node:
                 path = [back_node]
             else:
-                paths = self.network.shortest_paths(back_node, site, vehicle_type=ac.vehicle_type, k=1)
+                paths = self.network.shortest_paths(back_node, site, k=1)
                 if not paths:
                     continue
                 path = paths[0]
@@ -669,7 +645,7 @@ class Pilot:
         margin), it diverts there. It never hovers on down to zero."""
         ac = self.ac
         plan = ac.active_flight
-        vehicle = vehicle_cfg(ac.vehicle_type)
+        vehicle = VEHICLE
         alternate = self._emergency_alternate()
         if not ac.low_energy_emergency:
             ac.low_energy_emergency = True
@@ -690,8 +666,7 @@ class Pilot:
 
     def divert(self) -> None:
         """Turn back along the current leg and fly to the nearest other site with a
-        free slot that is within range/energy (and, for medical, from which home
-        is reachable). Landing sites are never transited, so if the turn-back node
+        free slot that is within range/energy. Landing sites are never transited, so if the turn-back node
         is itself a site the only option is to land there.
 
         With no option the aircraft keeps holding, logs ``diversion_unavailable``
@@ -708,7 +683,7 @@ class Pilot:
         if back_node in self.world.pads:
             options = [back_node]
         else:
-            options = sorted(self.network.nodes_for(ac.vehicle_type))
+            options = sorted(self.network.destinations())
         best: tuple[float, str, list[str]] | None = None
         for site in options:
             if site == old_dest or not self.world.pads[site].has_free_slot():
@@ -716,7 +691,7 @@ class Pilot:
             if site == back_node:
                 path = [back_node]
             else:
-                paths = self.network.shortest_paths(back_node, site, vehicle_type=ac.vehicle_type, k=1)
+                paths = self.network.shortest_paths(back_node, site, k=1)
                 if not paths:
                     continue
                 path = paths[0]
@@ -727,10 +702,9 @@ class Pilot:
                 from aerolink.sim.energy import trip_energy_estimate
 
                 ok_energy = (
-                    trip_energy_estimate(self.network, [back_node, *path[1:]], ac.vehicle_type, energy_cfg)
-                    <= ac.battery_soc + 1e-6
+                    trip_energy_estimate(self.network, [back_node, *path[1:]], energy_cfg) <= ac.battery_soc + 1e-6
                 )
-            if not ok_energy or not can_get_home(self.network, ac, site, energy_cfg):
+            if not ok_energy:
                 continue
             if best is None or d < best[0]:
                 best = (d, site, path)
@@ -775,87 +749,17 @@ class Pilot:
 
     # ---------------------------------------------------------------- flying
     def on_node(self, node: str) -> list[FlightLeg] | None:
+        """Called for every intermediate node crossed; just records it (no en-route changes of route)."""
         plan = self.ac.active_flight
         assert plan is not None
         plan.flown.append(node)
-        speed = (
-            self.ac.legs[self.ac.leg_index].planned_speed_mps
-            if self.ac.leg
-            else vehicle_cfg(self.ac.vehicle_type).cruise_speed_mps
-        )
-        if (
-            plan.destination_change_at is not None
-            and not plan.destination_changed
-            and len(plan.flown) - 1 >= plan.destination_change_at
-        ):
-            plan.destination_change_at = None
-            new = self.destination_change(node, speed)
-            if new is not None:
-                return new
-        path = self.advisor.suggest(self.ac, node, self.world.t)
-        # same reachability rule as departures (reserve included), not the bare range check
-        if path is None or not self._path_fits(path) or self._u_turn(path):
-            return None
-        accepted = bool(self.ac.rng.random() < self.cfg.suggestion_acceptance_rate)
-        extra = {}
-        gain = getattr(self.advisor, "last_gain_s", None)  # advisor's own predicted saving, if it has one
-        if gain is not None:
-            extra["predicted_gain_s"] = round(float(gain), 6)
-        self.log(SUGGESTION, node=node, path=list(path), accepted=accepted, **extra)
-        if not accepted:
-            return None
-        plan.accepted_suggestion = True
-        plan.revision += 1
-        plan.path = [*plan.flown[:-1], *path]
-        return self._legs(path, speed)
+        return None
 
-    def _u_turn(self, path: list[str]) -> bool:
-        """With separation on, a reroute may not turn back onto the edge just
-        flown: that would put the aircraft nose to nose with its followers."""
-        plan = self.ac.active_flight
-        assert plan is not None
-        return self.separation and len(plan.flown) >= 2 and len(path) >= 2 and path[1] == plan.flown[-2]
-
-    def destination_change(self, node: str, speed: float) -> list[FlightLeg] | None:
-        plan = self.ac.active_flight
-        assert plan is not None
-        old = plan.destination_node
-
-        def in_range(n: str) -> bool:
-            d = self.network.route_distance_m(node, n, self.ac.vehicle_type)
-            if d is None:
-                return False
-            energy_cfg = self.cfg.energy if self.cfg.world.energy else None
-            if energy_cfg is None:
-                return fits(self.ac, d)
-            from aerolink.sim.energy import trip_energy_estimate
-
-            paths = self.network.shortest_paths(node, n, vehicle_type=self.ac.vehicle_type, k=1)
-            if not paths:
-                return False
-            trip = trip_energy_estimate(self.network, paths[0], self.ac.vehicle_type, energy_cfg)
-            return trip <= self.ac.battery_soc - energy_cfg.reserve_soc + 1e-9
-
-        candidates = [
-            n
-            for n in sorted(self.network.nodes_for(self.ac.vehicle_type))
-            if n not in (old, plan.flown[0]) and in_range(n)
-        ]
-        if not candidates:
-            return None
-        new = candidates[int(self.ac.rng.integers(len(candidates)))]
-        offered = self.advisor.request_routes(node, new, self.ac.vehicle_type, self.world.t)
-        paths = [p for p in offered if self._path_fits(p) and not self._u_turn(p)]
-        if not paths:
-            self.log(DESTINATION_CHANGE_REJECTED, from_node=old, to_node=new)
-            return None
-        self.cancel_pad()
-        plan.destination_node = new
-        plan.destination_changed = True
-        plan.revision += 1
-        plan.path = [*plan.flown[:-1], *paths[0]]
-        self.log(DESTINATION_CHANGE, node=node, from_node=old, to_node=new)
-        return self._legs(paths[0], speed)
+    def _speed_factor(self) -> float:
+        """The scripted corridor slowdown on the edge being flown now (1.0 when the scenario has none)."""
+        slowdowns = self.cfg.world.slowdowns
+        leg = self.ac.leg
+        return slowdown_factor(slowdowns, leg.edge.edge_id, self.world.t) if slowdowns and leg else 1.0
 
     def fly(self, dt: float) -> None:
         ac = self.ac
@@ -873,6 +777,7 @@ class Pilot:
             stop,
             on_node=lambda n: self.on_node(n),
             energy=self.cfg.energy if self.cfg.world.energy else None,
+            speed_factor=self._speed_factor(),
         )
         if not ac.pad_requested and ac.remaining_route_m() <= padlib.PAD_REQUEST_DISTANCE_M:
             self.request_pad()

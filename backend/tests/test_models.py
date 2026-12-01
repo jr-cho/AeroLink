@@ -10,10 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import EXAMPLES, load, validator
+from conftest import EXAMPLES, SCHEMAS, load, validator
 from pydantic import ValidationError
 
-from aerolink.contracts import MODELS
+from aerolink.contracts import MODELS, SCHEMA_VERSION
 
 
 def _cases(kind: str):
@@ -23,7 +23,7 @@ def _cases(kind: str):
     ]
 
 
-def _model_accepts(name: str, data: dict) -> bool:
+def _model_accepts(name: str, data: object) -> bool:
     try:
         MODELS[name].model_validate_json(json.dumps(data))
         return True
@@ -31,7 +31,7 @@ def _model_accepts(name: str, data: dict) -> bool:
         return False
 
 
-def _schema_accepts(name: str, data: dict) -> bool:
+def _schema_accepts(name: str, data: object) -> bool:
     return not list(validator(name).iter_errors(data))
 
 
@@ -50,9 +50,21 @@ def test_model_rejects_invalid_examples(name: str, path: Path):
     assert not _model_accepts(name, load(path))
 
 
-def _mutations(data: dict):
-    """Broken variants of a valid message, one change each."""
+def _required(name: str) -> set[str]:
+    """Top-level required keys of a message's schema (a batch schema keeps them on its record definition)."""
+    schema = load(SCHEMAS / f"{name}.schema.json")
+    return set(schema.get("required") or schema["$defs"]["record"]["required"])
+
+
+def _mutations(name: str, data):
+    """Broken variants of a valid message, one change each. A batch is mutated in its first record."""
+    if isinstance(data, list):
+        for label, broken in _mutations(name, data[0]):
+            yield f"first record: {label}", [broken, *data[1:]]
+        return
     for key in data:
+        if key not in _required(name):
+            continue  # an optional field may be absent
         dropped = copy.deepcopy(data)
         del dropped[key]
         yield f"drop {key}", dropped
@@ -70,7 +82,31 @@ def _mutations(data: dict):
 
 @pytest.mark.parametrize("name,path", _cases("valid"))
 def test_schema_and_model_reject_the_same_mutations(name: str, path: Path):
-    for label, broken in _mutations(load(path)):
+    for label, broken in _mutations(name, load(path)):
         schema_ok, model_ok = _schema_accepts(name, broken), _model_accepts(name, broken)
         assert not schema_ok, f"schema accepted: {label}"
         assert not model_ok, f"model accepted: {label}"
+
+
+def test_v4_aircraft_type_field_is_gone_from_every_message():
+    """Contracts v5 have one aircraft type: the old field is rejected wherever it used to appear."""
+    old = "vehicle" + "_type"
+    for name, valid in (("telemetry", "basic"), ("route-request", "pilot-to-orl")):
+        data = load(EXAMPLES / name / "valid" / f"{valid}.json")
+        assert _schema_accepts(name, data) and _model_accepts(name, data)
+        assert not _schema_accepts(name, {**data, old: "passenger"})
+        assert not _model_accepts(name, {**data, old: "passenger"})
+    live = load(EXAMPLES / "live-snapshot" / "valid" / "basic.json")
+    live["aircraft"][0][old] = "passenger"
+    assert not _schema_accepts("live-snapshot", live) and not _model_accepts("live-snapshot", live)
+    assert not any(old in p.read_text() for p in (EXAMPLES.parent / "schemas").glob("*.json"))
+
+
+def test_every_message_is_v5():
+    assert SCHEMA_VERSION == "5.0"
+    for path in (EXAMPLES.parent / "schemas").glob("*.schema.json"):
+        assert "4.0" not in path.read_text() and "4.1" not in path.read_text(), path.name
+    for path in EXAMPLES.glob("*/valid/*.json"):
+        records = load(path)
+        for rec in records if isinstance(records, list) else [records]:
+            assert rec["schema_version"] == "5.0", path

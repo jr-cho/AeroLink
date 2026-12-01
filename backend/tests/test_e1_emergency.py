@@ -25,7 +25,7 @@ def run(ctl, chk, steps: int, until=None) -> None:
 def test_full_site_is_cleared_for_the_emergency(line_network: Network):
     """b has one pad and an idle parked aircraft on it (the early egress failure: arrivals held until the
     battery died). The parked aircraft is asked to leave and the emergency lands where it was going."""
-    ctl = make_controller(line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "b")}, world=ENERGY)
+    ctl = make_controller(line_network, {"p1": "a", "p2": "b"}, world=ENERGY)
     p1, p2 = ctl.world.aircraft["p1"], ctl.world.aircraft["p2"]
     p1.battery_soc = 0.45
     p2.next_trip_s = None  # idle: it would never leave on its own
@@ -42,7 +42,7 @@ def test_full_site_is_cleared_for_the_emergency(line_network: Network):
 
 
 def test_emergency_goes_ahead_of_the_queue(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "c")}, world=ENERGY)
+    ctl = make_controller(line_network, {"p1": "a", "p2": "c"}, world=ENERGY)
     pad_b = ctl.world.pads["b"]
     for aid in ("p1", "p2"):
         ctl.world.aircraft[aid].pad_requested = True
@@ -58,7 +58,7 @@ def test_emergency_goes_ahead_of_the_queue(line_network: Network):
 def test_no_slot_in_time_diverts_to_a_site_with_a_free_pad(line_network: Network):
     """b stays full with something that is not an aircraft (nobody to clear). The emergency aircraft turns
     back to the nearest site with a free pad at the last safe moment and lands there with charge left."""
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")}, world=ENERGY)
+    ctl = make_controller(line_network, {"p1": "a"}, world=ENERGY)
     p1 = ctl.world.aircraft["p1"]
     p1.battery_soc = 0.45
     ctl.world.pads["b"].occupants.append("ground-vehicle")
@@ -73,7 +73,7 @@ def test_no_slot_in_time_diverts_to_a_site_with_a_free_pad(line_network: Network
 
 def test_nothing_in_reach_declares_once_and_logs_once(line_network: Network):
     """Every other site is full too: the emergency is declared once and ``diversion_unavailable`` logged once."""
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")}, world=ENERGY)
+    ctl = make_controller(line_network, {"p1": "a"}, world=ENERGY)
     ctl.world.aircraft["p1"].battery_soc = 0.45
     assert ctl.request_trip("p1", "b")
     for site in ("a", "b", "c"):

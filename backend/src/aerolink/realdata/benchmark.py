@@ -1,7 +1,7 @@
 """Forecasters on real flights: position-head error per horizon (PLAN E5.2).
 
-    uv run python -m aerolink.realdata.benchmark                          # cv + chronos
-    uv run python -m aerolink.realdata.benchmark --forecasters cv chronos aerolink-gbm
+    uv run python -m aerolink.realdata.benchmark                          # cv only (the baseline)
+    uv run python -m aerolink.realdata.benchmark --forecasters cv aerolink-gbm
 
 Days are split chronologically (``samples.split_days``): the latest ~30% are held out and
 never used for training. Only held-out samples are scored here. For every forecaster and
@@ -37,15 +37,11 @@ BACKEND = Path(__file__).resolve().parents[3]
 DEFAULT_OUT = BACKEND / "eval-results" / "realdata-e5.2.json"
 
 
-def make_forecaster(name: str, chronos_model: str):
+def make_forecaster(name: str):
     if name == "cv":
         from aerolink.forecast.cv import CVForecaster
 
         return CVForecaster(cast(Any, None))  # the position head needs no network
-    if name == "chronos":
-        from aerolink.forecast.chronos import ChronosForecaster
-
-        return ChronosForecaster(None, chronos_model)
     if name == "aerolink-gbm":
         from aerolink.forecast.gbm import GBMForecaster
 
@@ -59,9 +55,9 @@ def predict_all(forecaster, samples: PositionSamples) -> list[list[PositionPredi
     if hasattr(forecaster, "predict_position_batch"):
         kwargs = {}
         if getattr(forecaster, "name", "") == "aerolink-gbm":
-            kwargs = {"vehicles": list(samples.vehicle), "hours": list(samples.hour)}
+            kwargs = {"hours": list(samples.hour)}
         return forecaster.predict_position_batch(tracks, samples.horizons_s, **kwargs)
-    return [forecaster.predict_position([tuple(p) for p in tr], 0.0, "passenger", samples.horizons_s) for tr in tracks]
+    return [forecaster.predict_position([tuple(p) for p in tr], 0.0, samples.horizons_s) for tr in tracks]
 
 
 def score(samples: PositionSamples, preds: list[list[PositionPrediction]]) -> list[dict]:
@@ -125,8 +121,7 @@ def print_table(results: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--forecasters", nargs="+", default=["cv", "chronos"])
-    ap.add_argument("--chronos-model", default="autogluon/chronos-2-small")
+    ap.add_argument("--forecasters", nargs="+", default=["cv"])
     ap.add_argument("--data", type=Path, default=DATA_DIR)
     ap.add_argument("--held-out-fraction", type=float, default=0.3)
     ap.add_argument("--stride-s", type=int, default=30, help="seconds between samples along a flight")
@@ -154,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in a.forecasters:
         print(f"running {name} ...", flush=True)
         started = time.monotonic()
-        preds = predict_all(make_forecaster(name, a.chronos_model), samples)
+        preds = predict_all(make_forecaster(name), samples)
         timing[name] = round((time.monotonic() - started) / len(samples) * 1000, 2)
         results[name] = score(samples, preds)
     print_table(results)
@@ -162,7 +157,6 @@ def main(argv: list[str] | None = None) -> int:
         "attribution": ATTRIBUTION,
         "split": {"train_days": train_days, "held_out_days": test_days},
         "samples": {"held_out_total": total, "scored": len(samples), "stride_s": a.stride_s, "seed": a.seed},
-        "chronos_model": a.chronos_model if "chronos" in a.forecasters else None,
         "ms_per_sample": timing,
         "results": results,
     }

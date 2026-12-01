@@ -277,15 +277,6 @@ def test_detects_parked_off_pad(h: Harness):
     assert "on_pad_position" in h.recheck()
 
 
-def test_detects_medical_stranded(fl_network: Network):
-    h = Harness(fl_network)
-    med = next(a for a in (h.world.aircraft[k] for k in sorted(h.world.aircraft)) if a.vehicle_type == "medical")
-    assert med.current_node is not None
-    med.home_node = "no-such-node"  # parked away from a home it cannot reach
-    h.checker._home_reachable[(med.current_node, "no-such-node")] = False
-    assert "medical_stranded" in h.recheck()
-
-
 # ---------------------------------------------------------------- events
 def _ev(t: float, kind: str, aid: str | None = "sim-p00") -> dict:
     return {"t": t, "kind": kind, "aircraft_id": aid}

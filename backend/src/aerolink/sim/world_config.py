@@ -5,11 +5,45 @@ All toggles off gives exactly the E3.2 behaviour (verified by golden digest).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 
 # Behaviours planned in E3.3 but not implemented yet. Each story removes its
 # toggle from this set when it lands.
 NOT_BUILT: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class CorridorSlowdown:
+    """SYNTHETIC scripted slowdown (EPIC-08 P2.1): aircraft on ``edges`` (edge ids, both directions) fly at
+    ``speed_factor`` times their normal speed during ``[start_s, end_s)`` (seconds from scenario start).
+
+    Applied only in the simulator's physics. The route engine, the planner and the forecaster's features never read
+    it: a forecaster can only learn about it from the speeds other aircraft are seen flying.
+    """
+
+    label: str
+    edges: list[str] = field(default_factory=list)
+    start_s: float = 0.0
+    end_s: float = 0.0
+    speed_factor: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not self.edges:
+            raise ValueError("corridor slowdown needs at least one edge id")
+        if not 0.0 < self.speed_factor <= 1.0:
+            raise ValueError("corridor slowdown speed_factor must be in (0, 1]")
+        if self.end_s <= self.start_s or self.start_s < 0:
+            raise ValueError("corridor slowdown needs 0 <= start_s < end_s")
+
+
+def slowdown_factor(slowdowns: Iterable[CorridorSlowdown], edge_id: str, t_s: float) -> float:
+    """The speed factor on ``edge_id`` at ``t_s`` (1.0 = no slowdown; the smallest factor if several apply)."""
+    factor = 1.0
+    for sd in slowdowns:
+        if sd.start_s <= t_s < sd.end_s and edge_id in sd.edges:
+            factor = min(factor, sd.speed_factor)
+    return factor
 
 
 @dataclass(frozen=True)
@@ -27,6 +61,10 @@ class WorldToggles:
     arrival_metering: bool = False
     schedules: bool = False
     background_traffic: bool = False
+    # Read-only mirror of ``Scenario.corridor_slowdowns`` (the scenario sets it in ``__post_init__``; it is not a YAML
+    # key). It rides along with the toggles into the controller and pilot config, so every simulator built from a
+    # scenario (the runner, EPIC-04's demo flight) flies through the same slowdowns.
+    slowdowns: tuple[CorridorSlowdown, ...] = field(default=(), compare=False, repr=False)
 
     def __post_init__(self) -> None:
         on = sorted(name for name in NOT_BUILT if getattr(self, name))
@@ -124,7 +162,6 @@ class BackgroundTrafficConfig:
 @dataclass(frozen=True)
 class PadBookingConfig:
     slot_tolerance_s: float = 120.0
-    medical_can_take_passenger_slot: bool = True
 
     def __post_init__(self) -> None:
         if self.slot_tolerance_s < 0:
