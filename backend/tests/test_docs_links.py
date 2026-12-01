@@ -7,6 +7,7 @@
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -76,9 +77,16 @@ def _named_paths(text: str) -> set[str]:
     return out
 
 
+def _git_ignored(path: str) -> bool:
+    """A path the repo deliberately leaves out (e.g. ``basemap/``, downloaded by scripts/basemap.sh): docs may name it
+    even where it does not exist yet, such as on a fresh CI checkout."""
+    # Also try it as a directory: a `dir/` ignore rule only matches a missing path when it ends in "/".
+    return any(subprocess.run(["git", "check-ignore", "-q", p], cwd=REPO).returncode == 0 for p in (path, path + "/"))
+
+
 @pytest.mark.parametrize("doc", DOCS, ids=_rel)
 def test_named_repository_paths_exist(doc: Path):
-    missing = sorted(p for p in _named_paths(_prose(doc)) if not (REPO / p).exists())
+    missing = sorted(p for p in _named_paths(_prose(doc)) if not (REPO / p).exists() and not _git_ignored(p))
     assert not missing, f"{_rel(doc)} names paths that do not exist: {missing}"
 
 
