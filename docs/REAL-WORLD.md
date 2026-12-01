@@ -4,17 +4,17 @@ AeroLink is a simulation and real-data replay prototype. This document says what
 
 ## 1. Where AeroLink stands today
 
-AeroLink is a research prototype. The backend, simulator, forecasting models and "AeroLink Ops" dashboard run on simulated traffic and on replayed real flight tracks (adsb.lol). It demonstrates:
+AeroLink is a research prototype. The backend, simulator, forecasting model and "AeroLink Ops" dashboard run on simulated traffic; real flight tracks (adsb.lol) are used offline to train and validate the model, not at run time. It demonstrates:
 
-- predicted corridor and landing-pad congestion, with the ETA model scored against held-out replay data;
-- route suggestions that the pilot can accept or decline;
+- predicted corridor congestion, derived from predicted arrival times, with the arrival-time model scored against held-out simulated (and, for the position forecasts, real) flights;
+- a route recommendation before departure that the pilot can follow or ignore;
 - an operations dashboard for AeroLink or vertiport operations staff (not FAA air traffic control);
-- a portable, screenless unit design that is described in the architecture but has no firmware in this repository yet.
+- one physical unit that can send telemetry to the same endpoint as the simulator. Its firmware and hardware design are not in this repository.
 
 It is **not certified, not for flight, and not an ATC system**. Its design stays inside what the FAA says about who is in charge:
 
 - **Advisory only.** The pilot in command stays the final authority (14 CFR 91.3(a)). AeroLink suggests; it never commands.
-- **Voice ATC stays the authority.** Where a clearance or radio contact is needed, it comes from real ATC, not from a software status. AeroLink tells the pilot to confirm with ATC.
+- **Voice ATC stays the authority.** Where a clearance or radio contact is needed, it comes from real ATC, not from a software status. AeroLink tells the pilot to follow the clearances and instructions ATC gives directly.
 
 That matches the FAA's published position. Three short quotes from primary sources that were re-checked:
 
@@ -31,10 +31,10 @@ Florida DOT is listed as a lead participant in the FAA's eVTOL Integration Pilot
 Clearly labelled simulation and replay.
 
 - Persistent on-screen notice: "Prototype, not certified, not for flight, not ATC".
-- Operations wording on the dashboard ("Ops reroute (advisory)", "Ops marked: clearance obtained, confirm with ATC"), not "ATC".
-- AI text states what is actually checked; the traffic view is labelled internet ADS-B, delayed, advisory, with data age.
+- Operations wording on the dashboard ("AeroLink Ops"), not "ATC"; no screen offers a clearance, an approval or a reroute.
+- The AI disclaimer says that the AI predicts traffic and suggests routes, can be wrong or out of date, and that a recommendation is not a clearance; it is acknowledged once per Ops session and once per paired pilot screen.
 - Modelled sites are labelled as modelled, and the project states it is not affiliated with the FAA, FDOT or any airport.
-- OpenStreetMap and adsb.lol (ODbL) credit on the pilot screen; code is MIT, data derived from adsb.lol stays under ODbL 1.0.
+- OpenStreetMap and adsb.lol (ODbL) credit in the README; code is MIT, data derived from adsb.lol stays under ODbL 1.0. The app footer on every screen also shows "Map: OpenStreetMap · Protomaps" (confirmed in a real-stack screenshot of the Ops login, Ops and pilot screens, 2026-11-30).
 
 These labels were updated to match the research review's recommended fixes before outside viewers see the demo.
 
@@ -62,15 +62,15 @@ Would need everything in Phase 1, plus:
 - An operator agreement stating who is responsible, and operator-level procedures for using an advisory tool. If the operator is a Part 135 certificate holder, its operational control rules would apply to the tool (to be confirmed).
 - Possibly participation in a state or federal programme such as the eIPP, which keeps airspace authority with the FAA. Whether AeroLink would fit into one is a question for the FAA and FDOT.
 - Airborne hardware status settled: Part 15 operation, 91.21 handling and FCC labelling confirmed by counsel before any unit flies. The cellular alternative has its own question under 47 CFR 22.925 (airborne cellular ban). Whether it covers LTE-M IoT modems is **UNVERIFIED**, which is one reason the design uses a mesh radio.
-- Traffic display framed as situational awareness only. FAA guidance (AC 90-114B para 2.4.3.1) says to use a traffic display to supplement what can be seen out the window, except when authorized to conduct ADS-B In operations described in the appendices; AeroLink's internet-fed display does not replace that.
-- Reroute flow reviewed with the FAA's view of clearances: accept/decline wording, a visible change in airspace requirement, and a position re-check before a reroute is acted on.
+- Traffic display framed as situational awareness only. The live ADS-B view was removed from the prototype; if an internet-fed traffic display is ever added, FAA guidance (AC 90-114B para 2.4.3.1) says to use a traffic display to supplement what can be seen out the window, except when authorized to conduct ADS-B In operations described in the appendices, and it would not replace that.
+- En-route advice is not built (en-route reroutes were removed from the prototype). If it is ever added, it would need review against the FAA's view of clearances: accept/decline wording, a visible change in airspace requirement, and a position re-check before a reroute is acted on.
 - Field evidence from Phase 1 feeding the safety case.
 
 ### Phase 3: Scaled operations
 
 Several operators, sites and corridors.
 
-- More sites and corridor alternatives (today A5 and B1 choose the same routes on the current network, so outcome gains are not yet shown).
+- More sites and corridor alternatives. On the current network every alternative route is much longer than the shortest, so the AI agrees with shortest path except in the synthetic demo scenario; outcome gains on real traffic are not shown.
 - Corridors aligned with whatever the FAA and FDOT publish; the FDOT Chapter 14-60 vertiport update is announced but not shown as adopted (**UNVERIFIED**).
 - Operational-grade data contracts (traffic, weather, NOTAM), uptime commitments, incident reporting and audit logs.
 - Ongoing model monitoring, retraining governance and independent assurance, consistent with the FAA's Roadmap for AI Safety Assurance.
@@ -82,7 +82,7 @@ These are unresolved. Nothing here should be relied on until confirmed.
 
 1. Navigation-data product-liability case law, and whether Florida courts enforce click-through disclaimers: **UNVERIFIED**.
 2. Whether any FAA process lets a non-FAA tool amend a clearance or be used by ATC, and whether a non-FAA message could be an "ATC instruction" under 91.123(b): **UNVERIFIED, counsel/FAA input needed**.
-3. FAA views on internet-fed traffic displays for pilots, and on ATC use of third-party tools: **FAA input needed**.
+3. FAA views on internet-fed traffic displays for pilots (relevant only if one is added) and on ATC use of third-party tools: **FAA input needed**.
 4. Whether the airborne cellular ban (47 CFR 22.925) covers LTE-M IoT modems: **UNVERIFIED**.
 5. Whether a portable mesh-radio unit may operate in flight under Part 15 and 14 CFR 91.21: **UNVERIFIED, pending counsel**.
 6. Current FCC authorization status of the ESP32-S3 module (the January 2022 grant has later permissive changes the research could not confirm) and of the GNSS module: **UNVERIFIED**.

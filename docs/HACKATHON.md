@@ -10,30 +10,29 @@ How AeroLink meets the theme and the rules. Overview: [README](../README.md). Te
 
 ### What AeroLink is
 
-> AeroLink is a **navigation app for Florida's low-altitude air corridors**, like Google Maps for eVTOL **passenger** and **medical** aircraft. It shows route options with **AI-predicted traffic and arrival times**, and suggests faster routes in flight. It runs on corridors modeled on FDOT's Aerial Highway Network, connecting Tampa, Lakeland, Orlando, and Sebring. **AeroLink advises; it never controls. Commercial and military airspace are no-go constraints.**
+> AeroLink is a **navigation app for Florida's low-altitude air corridors**, like Google Maps for eVTOL aircraft. **Before departure** it recommends a route using **AI-predicted traffic and arrival times**, shows it next to the shortest path, and says why. It runs on corridors modeled on FDOT's Aerial Highway Network, connecting Tampa, Lakeland, Orlando, and Sebring. **AeroLink advises; it never controls. Commercial and military airspace are no-go constraints.**
 
 ### Florida fit
 
 | Element | AeroLink |
 |---|---|
 | FDOT's Aerial Highway Network | corridors follow the interstates and highways, with shapes from FDOT's own highway GIS |
-| FDOT AAM Business Plan (Nov 2025) | covers FDOT's first routes (Orlando–Tampa, Orlando–SunTrax, Tampa–SunTrax); corridors sit in FDOT's 1,000–3,000 ft eVTOL band; synthetic demand is scaled from FDOT's 2027 passenger-trip forecast |
+| FDOT AAM Business Plan (Nov 2025) | covers FDOT's first routes (Orlando–Tampa, Orlando–SunTrax, Tampa–SunTrax); corridors sit in FDOT's 1,000–3,000 ft eVTOL band |
 | FDOT Phase 1A (Central Florida I-4 corridor) | eVTOL sites at Water Street (downtown Tampa), Parramore (downtown Orlando), Orlando Executive, and Sebring Regional, plus SunTrax and Lakeland Linder |
 | Sebring | Sebring Regional is planning a vertiport; Highlands County is the rural end of the network |
-| FDOT's federal pilot program scope (cargo, passenger, medical response) | passenger and medical, each with its own landing sites (eVTOL sites, hospital helipads); aerial cargo and drone delivery are out of scope |
-| Florida aviation data | 48 medical helipads from the state's FDEP/FDOT aviation layer, 22 connected to the network |
-| Real Florida constraints | FAA airspace data (TPA and MCO Class B, MacDill AFB, Avon Park Air Force Range, and others), applied with the FDOT plan's airspace zones: Class D only with ATC coordination and avoided when possible; Class B only on designated clearance routes; Class C and special use no-go |
-| Real Florida flights | trajectory model validated on helicopter and light-aircraft tracks over Central Florida (adsb.lol, ODbL) |
+| FDOT's federal pilot program scope | passenger eVTOL flights; aerial cargo and drone delivery are out of scope |
+| Real Florida constraints | FAA airspace data (TPA and MCO Class B, MacDill AFB, Avon Park Air Force Range, and others), applied with the FDOT plan's airspace zones: Class D only with ATC coordination; Class B only on designated clearance routes; restricted and military airspace never |
+| Real Florida flights | the arrival-time model is trained and validated on helicopter and light-aircraft tracks over Central Florida (adsb.lol, ODbL) as well as simulation |
 
-### Theme pillars (all three)
+### Theme pillars
 
 | Pillar | How | Measured as |
 |---|---|---|
-| **Safer** | traffic-aware routing spreads aircraft out at junctions and pads; learned off-route detection | bunching events, off-route detection latency |
-| **More efficient** | AI-predicted traffic and arrival times; en-route "faster route" suggestions | trip time, waiting at landing pads, time saved by suggestions |
-| **More accessible** | medical flights are calculated first and reach rural Sebring faster | medical wait caused by other traffic, medical time-to-destination |
+| **Safer** | the ranking accounts for predicted congestion; routes are deterministic and stay inside a corridor graph that avoids no-go airspace; advisory only | bunching events and loss-of-separation counts in simulation (not a certified safety claim) |
+| **More efficient** | better arrival-time predictions than a constant-velocity baseline, and a model that sees a developing delay from live traffic; the route engine ranks routes with them and never makes the routing worse | ETA error against the baseline (in flight 62.4 s against 119.8 s, `aerolink-gbm.json`); door-to-door trip time B0 against AI: equal in all nine scenarios, the demo included (2,489.5 s mean and 2,782 s p95 for both, `eval.md`), so **no route advantage was found** on this network |
+| **More accessible** | no account or app install: a pilot scans an aircraft's QR code and any phone or tablet becomes that aircraft's pilot dashboard; the network reaches rural Sebring | not measured |
 
-All claims are simulation results measured against classical navigation. AeroLink is not certified and not for real flight.
+All claims are simulation results measured against shortest-path routing. AeroLink is not certified and not for real flight.
 
 ---
 
@@ -41,37 +40,23 @@ All claims are simulation results measured against classical navigation. AeroLin
 
 ### What the AI does
 
+One machine-learning model, in one place:
+
 | AI component | Rules category | Function |
 |---|---|---|
-| Trajectory forecaster: Chronos-2 (pretrained, Hugging Face) + `aerolink-gbm` (trained on simulated and real Central Florida tracks) | prediction | predicts positions (≤5 min) and arrival times at each waypoint (≤45 min), with calibrated uncertainty |
-| Demand forecaster | prediction | predicts passenger departures and medical dispatches before they're planned |
-| Traffic forecast | prediction | turns those predictions into low / moderate / heavy traffic per corridor, up to 45 min ahead |
-| Off-route detection | prediction (anomaly detection) | flags aircraft leaving their own predicted range → "recalculating" |
-| Risk-weighted ranking and capacity model | optimization | ranks route options by predicted time, wait, and bunching risk; suggests faster routes |
-| Route summary | LLM summarization | explains the options; every number verified |
+| `aerolink-gbm`: LightGBM quantile model, calibrated with MAPIE, trained on simulated and real Central Florida tracks | prediction | predicts how long an aircraft needs to reach the end of each candidate route, with a calibrated p10 to p90 window; it also takes the **observed** speed of other aircraft on the route's corridors, so it can predict a delay that is developing before the aircraft gets there |
+
+The predicted arrival times of all planned flights become a predicted congestion level per corridor and minute. A deterministic route engine then ranks the candidate routes by `C = T + λP` (travel time plus a weight times the predicted congestion penalty). AI predicts; deterministic code builds and ranks the routes, and never routes outside the corridor graph.
 
 ### Why it is essential
 
-Without prediction, a navigation app can only show distance and a fixed travel time. The classical method assumes:
-1. Aircraft fly their planned timing exactly.
-2. All traffic is known in advance.
-
-Neither holds. Speeds vary, aircraft wait for pads, and medical flights are unscheduled. AI fills exactly those gaps:
-
-| Classical assumption | Reality | AI |
-|---|---|---|
-| Fixed ±60 s arrival windows | timing uncertainty varies by aircraft, vehicle type, and distance | ETA ranges from conformal prediction, with a stated and measured coverage |
-| Only planned flights count | medical dispatches and upcoming passenger flights aren't planned yet | demand forecaster adds them to the traffic forecast |
-| Fixed 300 m off-route bound | the right tolerance depends on speed and manoeuvre | learned off-route detection |
-| Traffic is yes/no | arrivals overlap with some probability | risk-weighted ranking and suggestions |
-
-Take the AI out and the "traffic" layer, the ETA ranges, and the "faster route" suggestions all disappear.
+Without prediction a navigation app can only rank routes by distance and current conditions, and the shortest path is always chosen even when traffic is about to slow it down. The model supplies what a fixed rule cannot: it sees from the aircraft it observes that a corridor is slowing, and predicts when the aircraft will reach each leg. Take the model out and the ETA windows, the predicted congestion and the inference of a developing delay disappear: the constant-velocity fallback (the service shows a "degraded" badge when it is in use) cannot see a slowdown that has not reached the aircraft yet.
 
 ### How we prove it
 
-The ablation table ([ARCHITECTURE §9.3](ARCHITECTURE.md#93-configurations-ablations)) runs **classical navigation (B1)** against **full AeroLink (A5)**, plus each AI component on its own, across 7 scenarios. The gap between B1 and A5 is what AI adds, reported as measured. The forecaster is also validated on **real Central Florida flight tracks**.
+`backend/eval-results/eval.md` compares **shortest path (B0)** with **AeroLink AI** on every simulated scenario, with the PLAN M8 metrics and a repeatability check. The demo scenario `demo_congestion` contains a **synthetic, labelled slowdown on one corridor that the route engine is not told about**; the AI sees it only through the speed of the aircraft it observes. Result: the AI agrees with shortest path on every scenario, the demo included, and the results say so.
 
-The LLM summary isn't what the AI case rests on. Without it, the AI still produces every prediction and ranking.
+On the demo scenario B0 and AI both have a door-to-door mean of 2,489.5 s and a p95 of 2,782 s (AI minus B0 +0.0 s, `eval.md`). Departure window and margin: none, because `demo-route.json` has `window_s` null (no window: the AI never recommends the detour; 0 of 120 sampled departures). The recommendation differs from shortest path on 0 of 10 demo trips and in 0 trips in every other scenario (`eval.md`). After the retrain (`aerolink-gbm.json`), in-flight ETA mean error is 62.4 s against 119.8 s for `cv` and departure ETA mean error is 139.4 s against 190.3 s for `cv`; p10 to p90 coverage is 0.73 in flight and 0.74 at departure, both below the 0.80 target.
 
 ---
 
@@ -79,21 +64,28 @@ The LLM summary isn't what the AI case rests on. Without it, the AI still produc
 
 | Interface | User | What they do |
 |---|---|---|
-| **AeroLink device** (Rev 0 breadboard, wired to a KiCad schematic) | pilot | pans and zooms a real map, taps "Where to?", compares route options with predicted times and traffic, taps Go, gets "faster route" and "recalculating" in flight |
-| **Web map** | pilots, operators, judges | the same map in a browser: directions for any vehicle type, traffic layer with a +45 min slider, live aircraft, classical-vs-AeroLink toggle, medical view, AI impact numbers |
+| **Landing page** `/` | everyone | choose **Pilot** (scan a QR) or **Ops** (log in) |
+| **AeroLink Ops** `/ops` (login as `Judge`) | judges, operations staff | live aircraft on the map, corridor traffic now and predicted, flight results, predicted against actual, B0 against AI results, scenario restart; **Aircraft** page `/ops/aircraft` with every demo aircraft's QR code |
+| **Pilot** `/pilot` (paired by QR, from a phone) | a pilot | "Where to?", route options with the shortest path and the **Recommended** route side by side, the cost comparison and the explanation, **Use this route**, the live flight, and the result card after landing |
 
 ---
 
-## Demo script (Lakeland, 6 minutes)
+## Demo script (about 6 minutes, honest outcome)
 
-The device sits by a window in Lakeland with a live GNSS fix. The web map is on the projector.
+Preparation (not timed): `scripts/demo.sh` starts the stack, restarts the scenario so every demo aircraft is at its home pad, and prints the URLs, the demo route, the simulator speed (about 18, chosen so the flight lasts about 2.5 minutes; `--speed` changes it) and the expected landing time. Wait about 10 seconds, then log in to Ops as `Judge` on the projector and open `/ops/aircraft`. Have a phone ready.
 
-1. **The map (1 min).** On the device, pan from Lakeland toward Tampa and zoom in: corridors along I-4 and US-27, coloured by traffic. On the projector, the same map with eVTOL sites, hospital helipads, and no-go airspace (MacDill, Avon Park). The device appears live at Lakeland.
-2. **One device per aircraft (0.5 min).** The device shows its vehicle type. Press the demo button: Passenger ↔ Medical, and "Where to?" switches between eVTOL sites and hospital helipads. Explain that a real unit's type is burned into the chip.
-3. **Classical navigation (1 min).** `i4_peak` scenario with the method set to `classical`. Fixed arrival times; a queue builds at Orlando Executive because arrivals drift late. Point out the aircraft circling.
-4. **Switch to AeroLink (1 min).** Toggle the method. ETA ranges appear per aircraft, the traffic layer shows the queue 20 minutes before it happens, and route options spread aircraft out. Show the waiting-time numbers.
-5. **Medical flight from the device (1.5 min).** As Medical, "Where to?" → Tampa General. Two routes appear on the device map; the fastest avoids predicted heavy traffic at Lakeland, and the summary says why. Tap Go. On the projector, two passenger aircraft get "Faster route available" because their predictions changed.
-6. **Proof (1 min).** Inject a rogue aircraft: it's flagged off route and its device shows "recalculating". Then the AI impact panel: B1 vs A5 on trip time, pad waiting, bunching, and medical delay, plus the real-data forecast error against constant velocity. Close on the device's KiCad wiring schematic.
+**The honest story:** on this network a detour never paid off, so the AI agrees with shortest path (B0 equals AI in all nine scenarios). The demo scenario has a **synthetic, labelled** slowdown on the corridor of the shortest route that the route engine is not told about. What the demo shows is what the AI does deliver: a predicted arrival time and congestion that you can compare with what really happens, a slowdown that becomes visible from live traffic, and routing that is never worse.
+
+1. **Two ways in (0:30).** The landing page: Pilot and Ops. Log in to Ops as `Judge`; the AI disclaimer and the persistent line "Prototype · advisory only · not certified · not for flight · not ATC". The map shows simulated aircraft flying the corridors; the traffic panel shows predicted congestion.
+2. **A pilot gets into an aircraft (1:00).** On `/ops/aircraft`, show `demo-01`'s QR full screen. Scan it with the phone: the phone opens, acknowledges the one-time disclaimer, and becomes the pilot dashboard for that aircraft, with its callsign and no account.
+3. **Where to? (1:00).** The pilot picks the demo destination (`ev-lal` to `ev-water-st`, `demo-route.json`). The options appear with ETA windows and predicted congestion; "Why this route" shows `T`, `P`, `λ` and `C` and the plain-text explanation, and the screen says "AI agrees with shortest path". Say why: the alternatives are longer (`eval.md`), so the AI stays on the shortest route.
+4. **Fly it (about 2:30, the landing time `demo.sh` printed).** **Use this route.** The aircraft takes off in the simulator and flies; show it moving on the phone's map and on the Ops map. On Ops the hidden slowdown shows as heavier traffic on the corridor, the pilot's live ETA moves later than the prediction, and the prediction-versus-actual panel fills in.
+5. **The result (1:00).** The aircraft lands and the pilot's result card shows predicted against actual arrival, and how long the **next-best route** would have taken in the simulation (labelled simulated; the card states a fact and does not credit the AI). On Ops, the B0-against-AI table and the plain line "No AI route advantage on the demo". Read out: B0 and AI are equal, 2,489.5 s mean door-to-door for both (`eval.md`); the AI's value is ETA accuracy (62.4 s against 119.8 s mean error, `aerolink-gbm.json`).
+6. **Sign-out (0:30).** On `/ops/aircraft` choose **Rotate code**: the phone is sent back to the landing page.
+
+Total: about 6.5 minutes with the flight at the default speed.
+
+The full run is automated as `scripts/demo.sh --check`.
 
 ---
 
@@ -101,8 +93,10 @@ The device sits by a window in Lakeland with a live GNSS fix. The web map is on 
 
 | Item | Value |
 |---|---|
-| Web map URL | *TBD at deployment* |
-| Credentials | shared privately with the judges |
+| Site | https://aerolink.jr-cho.com |
+| Ops user | `Judge` |
+| Password | **given by the team** (never written in this repository) |
+| Scan a demo QR | log in, open **Aircraft** (`/ops/aircraft`), and scan a demo aircraft's QR with a phone camera; the phone becomes that aircraft's pilot dashboard |
 | Repository | *TBD* |
 | Eval results | `backend/eval-results/` |
 | Run locally | [README Quickstart](../README.md#quickstart) |
@@ -112,46 +106,40 @@ The device sits by a window in Lakeland with a live GNSS fix. The web map is on 
 ## Anticipated questions
 
 **Is this air traffic control?**
-No. AeroLink is a navigation app. It predicts traffic and suggests routes; the pilot decides. It never approves, rejects, or holds a flight. The backend uses traffic-management calculations only to make its predictions.
+No. AeroLink is a navigation aid: it predicts traffic and recommends a route; the pilot decides. It never approves, rejects, or holds a flight, and nothing it shows is a clearance. Real ATC stays by voice radio.
 
 **Is this about airliners?**
 No. AeroLink routes only low-altitude AAM flights. Commercial and military airspace are constraints it routes around.
 
-**Is the LLM the AI?**
-No. The core AI is prediction (arrival times, demand, traffic, off-route). The LLM only explains the result.
+**Why not just shortest path?**
+Shortest path ignores traffic that is about to build. That is the B0 baseline in the evaluation. On the demo scenario B0 and AI are equal: 2,489.5 s mean door-to-door for both (`eval.md`). The AI does not help on any scenario here: it agrees with shortest path on all nine, the demo included (`eval.md`: better 0, equal 9, worse 0). On the other eight the alternatives are 236 s to 1,391 s longer than the shortest route (`eval.md`), so agreeing is correct there. Its measured value is better ETA predictions: in-flight mean ETA error 62.4 s against 119.8 s for `cv` (`aerolink-gbm.json`).
 
-**How is this different from just showing the shortest route?**
-That's baseline B0. Classical navigation (B1) adds fixed travel times and known traffic. AeroLink adds predicted traffic and timing uncertainty. The ablation measures each step.
+**Is the demo rigged?**
+The demo scenario adds a **synthetic slowdown, labelled as such**, on one corridor, which the route engine is not told about. We say so on screen and in the results, and we do not claim a route win: the AI agrees with shortest path everywhere, the demo included.
 
-**Do corridors fly through controlled airspace?**
-Only the way FDOT's plan allows. Corridors avoid controlled airspace when possible. Class D airports (FDOT's "yellow zone") are crossed only when there's no clear altitude, and those legs are flagged as needing a call to the tower. Class B, which FDOT says needs "special procedures", is crossed only on six designated clearance routes into downtown Tampa and Orlando, like today's helicopter routes. Class C and restricted or military airspace are never entered.
+**What if the model fails?**
+The service falls back to a constant-velocity forecaster (`cv`), responses carry `degraded: true`, and both views show a badge "Prediction model unavailable: ranking uses a simple baseline". Routes are still valid corridor paths.
 
 **Can AI produce an unsafe route?**
-No. Routes are paths in a graph built so that no corridor touches no-go airspace. AI only changes predicted times and the ranking of valid options.
+No route leaves the corridor graph, which is built so that no corridor touches no-go airspace. The AI only changes predicted times and the ranking of valid options. AeroLink does not establish flight safety or regulatory validity.
 
-**Why can't a pilot change the device's aircraft type?**
-A navigation unit belongs to an aircraft. An air taxi shouldn't be offered a hospital helipad. The type is burned into the chip's eFuse and checked by the backend; the demo button exists only on the demo board.
-
-**Does the device run the website?**
-No. It's a native touchscreen app that draws its own map from tiles on an SD card, using the same basemap as the website. That's why it pans smoothly and keeps working if Wi-Fi drops; only traffic and routes need the backend.
+**Do corridors fly through controlled airspace?**
+Only the way FDOT's plan allows. Corridors avoid controlled airspace when possible. Class D airports are crossed only when there is no clear altitude, and those legs need coordination with the tower. Class B, which FDOT says needs "special procedures", is crossed only on designated clearance routes into downtown Tampa and Orlando, like today's helicopter routes. Class C and restricted or military airspace are never entered.
 
 **Why simulated traffic?**
-Commercial eVTOL operations haven't started in Florida yet. Simulation provides ground truth and closed-loop testing. Real helicopter and light-aircraft tracks over Central Florida validate the forecaster.
+Commercial eVTOL operations have not started in Florida. Simulation provides ground truth and repeatable scenarios. Real helicopter and light-aircraft tracks over Central Florida are used offline to train and validate the model.
 
 **Where did the landing sites come from?**
-eVTOL sites come from FDOT's Phase 1A plan. Helipads come from Florida's aviation facility data (FDEP/FDOT, with FAA identifiers), filtered to active hospital and EMS pads. Each position is checked on aerial imagery.
+eVTOL sites come from FDOT's Phase 1A plan; Water Street and Parramore are modelled sites until FDOT names its own.
 
-**Why no cargo?**
-AeroLink covers passenger and medical eVTOL flights only. Aerial cargo of any kind, including drone delivery, is out of scope. There's also no reliable public data on cargo takeoff/landing sites in the region, and we didn't want to invent them.
-
-**Is there a custom PCB?**
-Not yet. The device is a breadboard prototype wired to a KiCad schematic, with datasheets for every part. A custom PCB built from that schematic is planned after the hackathon.
+**Is there hardware?**
+A physical unit (an ESP32 with a GNSS receiver) can be registered as a pairable aircraft and send its position to the same endpoint the simulator uses (`POST /api/telemetry`, see [contracts/README.md](../contracts/README.md#the-physical-units-telemetry-request)). Its firmware is not in this repository; the software runs without it.
 
 **Did you build everything from scratch?**
-No. We reused existing tools wherever they fit: Chronos-2 (pretrained, Hugging Face), LightGBM and MAPIE, OR-Tools, FAA airspace open data, FDOT highway GIS, adsb.lol flight data, the `traffic` library, Mosquitto, MapLibre, Protomaps, TileServer GL, the `map_tiles` LVGL component, and Espressif's display, touch, GNSS, and MQTT components. Custom code covers what doesn't exist openly: the route engine, the corridor network, the simulator, and off-route detection.
+No. We reused LightGBM and MAPIE, NetworkX, FastAPI, SQLite, Caddy, MapLibre and Protomaps, FAA airspace open data, FDOT highway GIS and adsb.lol flight data. Custom code covers what does not exist openly: the route engine, the corridor network, and the simulator.
 
 **Is this a safety system?**
-No. Its safety metrics are simulation results.
+No. Its safety-related metrics are simulation results, and AeroLink is a prototype that is not certified and not for flight.
 
 ---
 
@@ -169,11 +157,13 @@ No. Its safety metrics are simulation results.
 
 ## Submission checklist
 
-Confirm against the official rules.
+Confirm against the official rules. Only ticked when true, with the evidence.
 
-- [ ] Repository public, README current, data attribution present
-- [ ] Web map deployed, judge credentials sent
-- [ ] Ablation table and real-data results filled from committed runs
-- [ ] Demo rehearsed end to end at the venue (GNSS fix, Wi-Fi/hotspot, SD card)
+- [x] README current and data attribution present ([README](../README.md#data-and-attribution))
+- [ ] Repository public
+- [ ] Site deployed at `https://aerolink.jr-cho.com` and judge access sent (upgrade runbook: [DEPLOY.md](DEPLOY.md); the team runs it)
+- [ ] Evaluation results filled from committed runs (results are filled in from `backend/eval-results/eval.md`; the result files are not committed yet, so this box stays unticked)
+- [ ] `scripts/demo.sh --check` passes (nine steps, screenshots saved)
+- [ ] Real-phone check done ([DEPLOY.md](DEPLOY.md#real-phone-check))
+- [ ] Demo rehearsed end to end at the venue (network, projector, phone)
 - [ ] Backup demo video recorded
-- [ ] Wiring schematic PDF exported; datasheets in the repo
