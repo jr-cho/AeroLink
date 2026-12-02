@@ -185,6 +185,7 @@ class RouteRequest(Message):
     aircraft_id: AircraftId
     timestamp: Timestamp
     destination_node: NodeId
+    traffic_horizon_min: Literal[0, 15, 30] | None = None  # how far ahead traffic is read; None = the whole forecast
 
 
 class RouteResponse(Message):

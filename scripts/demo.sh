@@ -164,6 +164,15 @@ t = r["ai_travel_time_s"]
 print(f"  Expected landing    about {mmss(t / speed)} after 'Use this route' at speed {speed:g} ({mmss(t)} of simulated time)")
 print(f"  Recommended route   {' > '.join(r['ai_path'])}")
 print(f"  Shortest path       {' > '.join(r['shortest_path'])}")
+print()
+print("  In-flight reroute demo (a second, short segment; the flight above is unchanged)")
+print("    Aircraft          demo-04 (at ev-suntrax), pair it from its QR code")
+print("    Wait              about 2 min after the restart, so the slow I-4 corridor has been observed")
+print("    Route             ev-suntrax -> ev-water-st; pick Shortest path (the AI then recommends the Bartow detour itself; if it recommends the shortest route instead, take Recommended)")
+print("    Then              Go; within about 5 s the popup 'Faster route available' offers the route via Bartow (about 8 min faster).")
+print("                      Tap Switch before the aircraft reaches Lakeland; the result card says how much switching saved (simulated).")
+print("    Not this one      ev-orl -> ev-water-st does not fit one charge")
+print()
 print("  The scenario restarts on every run of this script. Stop the stack with: scripts/demo.sh --down")
 PY
 

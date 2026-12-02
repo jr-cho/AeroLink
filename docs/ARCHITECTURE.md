@@ -1,6 +1,6 @@
 # AeroLink architecture
 
-How AeroLink is built, as of the simplified MVP. Overview and quickstart: [README](../README.md). Plan and decisions: [PLAN](PLAN.md). The earlier, larger design (MQTT, live ADS-B, demand forecasting, off-route detection, an LLM summary, en-route reroutes, PostgreSQL) is not described here; it is reachable through the `pre-simplify` git tag.
+How AeroLink is built, as of the simplified MVP. Overview and quickstart: [README](../README.md). Plan and decisions: [PLAN](PLAN.md). The earlier, larger design (MQTT, live ADS-B, demand forecasting, off-route detection, an LLM summary, PostgreSQL) is not described here; it is reachable through the `pre-simplify` git tag. En-route reroutes were removed in the simplification and came back on 2026-12-02 as pilot-decided offers (section 2a).
 
 AeroLink is **advisory only**: a prototype, not certified, not for flight, not ATC. It never approves, rejects, holds or controls a flight.
 
@@ -43,9 +43,25 @@ flowchart TD
 4. **Rank.** The engine scores each candidate with `C = T + λP` at the times the aircraft would reach each leg, and returns up to three options, ranked, with the shortest path always present and marked.
 5. **Show.** Pilot and Ops get REST responses from the same state, and the backend also serves WebSocket snapshots (`/ws/live`; the web app does not use them for Ops now). A flight chosen by a pilot is stored; for a demo aircraft the simulator flies it, and after landing the flight carries its `result`.
 
+### 2a. In-flight reroute
+
+`service/reroute.py`. AeroLink is advisory, so it only offers; the pilot decides.
+
+1. **Advisor loop.** The app runs `check_all` every `CHECK_S` (5 s). For each flying pilot flight with a live track, `find_offer` takes the whole alternative routes that leave the current path at a node still ahead of the aircraft (up to 3 shortest suffixes per node, no repeated node, none the pilot declined).
+2. **Scoring.** `Planner.remaining_s` scores the rest of a route from the AI's leg ETAs combined with the corridor speeds aircraft are flying now (`TrafficObservation.edge_ratio`): per leg, the larger of the two times. The best alternative is offered when it saves at least `MIN_SAVING_S` (2 min) and at least `MIN_FRACTION` (10%) of the time left on the current route.
+3. **Offer.** `pilot-snapshot.reroute_offer` (`offer_id`, `switch_node`, the whole new `path`, current and offered remaining time, `saving_s`, a `reason` naming the slowest observed corridor, an `explanation`). The offer is cleared when the flight ends or the aircraft passes its switch node, and keeps its id while the same path stays the best.
+4. **Decision API.** `POST /api/flights/{id}/reroute` (pilot of that aircraft; body `reroute-decision`). `decline` blocks that path for the flight. `accept` re-checks the aircraft's position against the switch node (`409 offer_expired` if it is behind), builds the new option, and switches the flight; the offer is then cleared.
+5. **Simulator switch.** For a demo aircraft, `SimDriver.switch_demo_route` re-flies the simulated flight so that it leaves its path at `switch_node` (one switch per flight; `409` if already switched or passed, `422 route_not_flyable`, `503` if the simulation fails or takes too long).
+6. **Result.** After landing, `result.alternative.role` is `original`: the flight is compared with the route flown before the switch (simulated). A unit's guided route simply changes.
+7. **Pilot screen.** A "Faster route available" popup (Switch / Keep my route), the offered route as a dashed line on the map, "Advisory only. You decide." Durations are whole minutes.
+
+**Traffic prediction horizon.** `route-request.traffic_horizon_min` (0, 15, 30 or absent) is passed to `AeroLinkAdvisor`; every traffic reading for a time later than `now + horizon` is read at that limit (`clamp_time`). ETAs are not changed. The pilot's AI sheet offers Now / 15 min / 30 min (default 15) before a flight; while flying AeroLink chooses.
+
+**Appearance.** The pilot screen's night mode (`web/src/pilot/night.ts`): Settings, Appearance **Auto** follows the clock, night from sunset to sunrise over Central Florida (sun elevation below -0.833 degrees at 28.3 N, 81.6 W, device clock, re-checked every minute); **Day** and **Night** override it and are remembered per device. Auto does not follow the device's dark-mode setting.
+
 ## 3. Contracts v5
 
-JSON Schemas in `contracts/schemas/` are the source of truth; `backend/src/aerolink/contracts.py` (Pydantic) mirrors them and `backend/tests/test_models.py` proves they agree. Messages: `telemetry`, `route-request`, `route-response`, `route-selection`, `flight`, `traffic`, `live-snapshot`, `pilot-snapshot`. Every message carries `"schema_version": "5.0"`. There is one aircraft type, so no message has a vehicle type. The field meanings, examples, and the physical unit's telemetry request are in [contracts/README.md](../contracts/README.md).
+JSON Schemas in `contracts/schemas/` are the source of truth; `backend/src/aerolink/contracts.py` (Pydantic) mirrors them and `backend/tests/test_models.py` proves they agree. Messages: `telemetry`, `route-request` (with the optional `traffic_horizon_min`), `route-response`, `route-selection`, `reroute-decision`, `flight`, `traffic`, `live-snapshot`, `pilot-snapshot`. Every message carries `"schema_version": "5.0"`. There is one aircraft type, so no message has a vehicle type. The field meanings, examples, and the physical unit's telemetry request are in [contracts/README.md](../contracts/README.md).
 
 ## 4. API
 
@@ -62,13 +78,14 @@ Guards: **open**; **ops** (Ops session cookie); **pilot** (a screen paired with 
 | `POST /api/telemetry` | device | one record or a batch of 1 to 100 for that aircraft; `202` |
 | `POST /api/routes` | ops or pilot (own aircraft) | route request gives ranked options with `T`, `P`, `λ`, `C`, ETA window, per-leg congestion and an explanation |
 | `POST /api/flights`, `POST /api/flights/{id}/end` | pilot (own aircraft) | choose an option; end the flight |
+| `POST /api/flights/{id}/reroute` | pilot (own aircraft) | accept or decline the in-flight reroute offer (`reroute-decision`); the offer itself arrives in `pilot-snapshot.reroute_offer` |
 | `GET /api/flights/{id}` | ops or pilot (own aircraft) | status, predicted and live ETA, and after landing the `result` |
 | `GET /api/state`, `GET /api/traffic` | ops or pilot | aircraft and flights; corridor levels now, in 15 and in 30 minutes |
 | `GET /api/aircraft`, `GET /api/aircraft/{id}/qr`, `POST /api/aircraft/{id}/rotate-code` | ops | pairable aircraft with status; the QR (SVG); a new code (signs the aircraft's screens out) |
 | `GET /api/scenarios`, `PUT /api/scenario` | ops | list; switch or restart the simulator scenario |
 | `GET /api/eval`, `GET /api/predictions/accuracy` | ops | committed B0 against AI results; live predicted against actual arrivals |
 | `WS /ws/live` | ops | snapshots: aircraft, flights, traffic, flight results |
-| `WS /ws/pilot` | pilot | own aircraft, nearby traffic, own flight and ETA, congestion on its route |
+| `WS /ws/pilot` | pilot | own aircraft, nearby traffic, own flight and ETA, congestion on its route, and the in-flight `reroute_offer` |
 
 Sockets send `{type, payload}`: a `snapshot` on connect, every 2 seconds, and at once on a significant change (at most every 0.25 s); a `heartbeat` every 5 seconds. A slow client is dropped; a session that ends closes its socket with code 4401.
 
@@ -102,6 +119,7 @@ Coverage is below the 0.80 target in every row except in flight without a slowdo
 - **Cost.** `C = T + λP`. `T` is the predicted ETA (from the model) minus the request time, plus predicted pad and junction waits; `P` is the bunching risk (0 to 1) from the traffic forecast at the time the aircraft reaches each node and corridor; `λ` is `AeroLinkConfig.mu_risk_s` (600 s per unit of `P`).
 - **Output.** Options ranked by `C`, best first; the first is `is_recommended`. The shortest path is always included and marked `is_shortest`, wherever it ranks. Each option has per-leg `enter_at`, congestion level and expected aircraft, and a template-text explanation built from the cost terms (no LLM). If the recommended route is also the shortest, the pilot screen says "AI agrees with shortest path".
 - **Determinism.** The same inputs (network, forecaster, planned flights, observation, time) give the same options; characterization goldens in `backend/tests/characterization/` pin the rankings and the explanation text. The engine never routes outside the committed graph, which is built so that no corridor touches no-go airspace.
+- **Traffic horizon.** An optional `traffic_horizon_s` (from `traffic_horizon_min`) caps how far ahead the traffic forecast is read: a reading for a time later than the request time plus the horizon is read at the cap (`clamp_time`). ETAs are not changed.
 - **Baseline.** `B0` is plain shortest path (`sim/controller.py`, `ShortestPathAdvisor`). The AI only changes the ranking and the times, not the geometry.
 
 ## 7. The corridor network
@@ -161,12 +179,12 @@ From [PLAN-Simplify](PLAN.md) and [PLAN §9](PLAN.md#9-decisions-and-scope-chang
 |---|---|
 | D1 | One React app (Vite, TypeScript, MapLibre) with Pilot, Ops and a landing page; the old vanilla apps are deleted |
 | D2 | No MQTT: telemetry is `POST /api/telemetry` with a device token; live updates are WebSockets |
-| D3 | Keep the ETA LightGBM model; congestion derived from predicted arrival times; no en-route reroutes; `cv` is baseline and fallback |
+| D3 | Keep the ETA LightGBM model; congestion derived from predicted arrival times; no en-route reroutes (*superseded 2026-12-02: in-flight reroutes are back as pilot-decided offers, section 2a*); `cv` is baseline and fallback |
 | D4 | Own-server deploy: Caddy with TLS (no basic auth), CI image build and push, self-hosted basemap, `scripts/phone-https.sh`; no cloud backups |
 | D5 | SQLite on a volume replaces PostgreSQL; the migrations collapse into one baseline |
 | D6 | Ops login with two fixed users, `Admin` and `Judge`; scrypt hashes from `.env`, passwords never in the repository |
 | D7 | One aircraft type; no medical flights; the model was retrained without the vehicle feature |
-| D8 | Simulator trimmed to its core; reroute, medical, suggestion and rogue-aircraft code removed |
+| D8 | Simulator trimmed to its core; reroute, medical, suggestion and rogue-aircraft code removed (*superseded 2026-12-02 for reroute: the in-flight reroute offer and the simulator's route switch were added back, section 2a; the rest stays removed*) |
 | D9 | Airspace build tooling stays as offline tooling; the service loads only the committed network |
 | D10 | Simulator in process by default; an HTTP replay CLI for the real ingest path |
 | D11 | Real-flight data stays offline for training and validation; no live ADS-B |
@@ -182,6 +200,7 @@ From [PLAN-Simplify](PLAN.md) and [PLAN §9](PLAN.md#9-decisions-and-scope-chang
 
 - The AI's advantage is shown on **one synthetic scenario**, with a labeled slowdown the route engine is not told about. On the other scenarios it agrees with shortest path. See [backend/eval-results/README.md](../backend/eval-results/README.md).
 - All traffic is simulated; real tracks are used offline only. The corridor network and sites are modeled (two sites are not yet named by FDOT). No weather, NOTAM or live airspace data.
-- A demo flight is one-way and the scripted traffic does not react to it.
+- A demo flight is one-way and the scripted traffic does not react to it. An accepted reroute switches a demo flight once, at the offered node, and the comparison route is the one flown before the switch.
+- The evaluation's "0 of N trips" figures were measured before in-flight reroutes and the corridor-speed scoring; the live route engine can recommend the detour once the slow corridor has been observed, and the evaluation has not been re-run.
 - One backend process, one SQLite file, an in-memory Ops session store (a restart signs Ops out). `realdata-e5.2.json` was not re-run after the final retrain.
 - Post-MVP, not built: the hardening items listed in section 13, ARM images, and everything in [REAL-WORLD.md](REAL-WORLD.md).

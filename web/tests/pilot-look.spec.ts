@@ -26,7 +26,7 @@ const flavor = (page: Page) => page.getByTestId("map").getAttribute("data-flavor
 const mapBackground = (page: Page) => page.evaluate(() => (window as any).__map.getStyle().layers.find((l: any) => l.id === "background")?.paint["background-color"] ?? null);
 
 test("Settings: Appearance switches Auto / Day / Night (class, map flavor, storage), and is remembered", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "light" });
+  await page.clock.install({ time: new Date("2026-12-02T12:00:00-05:00") }); // Auto at noon in Florida: day
   await openPilot(page);
   await mapReady(page);
   await expect(screen(page)).not.toHaveClass(/night/);
@@ -70,8 +70,9 @@ test("Settings shows the connection, the aircraft and Leave aircraft; Escape and
   await expect(page.getByTestId("settings-sheet")).toHaveCount(0);
 });
 
-test("night mode follows prefers-color-scheme: dark until the pilot chooses", async ({ page }) => {
-  await page.emulateMedia({ colorScheme: "dark" });
+test("Auto turns to night after sunset (Central Florida, device clock) until the pilot chooses", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" }); // the device's dark-mode setting no longer decides
+  await page.clock.install({ time: new Date("2026-12-02T19:00:00-05:00") }); // after a 17:30 sunset
   await openPilot(page);
   await mapReady(page);
   await expect(screen(page)).toHaveClass(/night/);
@@ -83,12 +84,12 @@ test("the AI sheet opens and closes, quotes the accuracy numbers from the eval f
   await page.getByRole("button", { name: "AI", exact: true }).click();
   const sheet = page.getByTestId("ai-sheet");
   await expect(sheet).toBeVisible();
-  for (const h of ["What it predicts", "How it learned", "How well it does", "What the colors mean", "Limits"]) await expect(sheet.getByRole("heading", { name: h })).toBeVisible();
+  for (const h of ["Traffic prediction", "What it predicts", "How it learned", "How well it does", "What the colors mean", "Limits"]) await expect(sheet.getByRole("heading", { name: h })).toBeVisible();
   const acc = sheet.getByTestId("ai-accuracy");
   await expect(acc).toContainText(`about ${Math.round(EVAL.gbm_mean_error_s / 60)} min, against ${Math.round(EVAL.cv_mean_error_s / 60)} min`);
   await expect(acc).not.toContainText(" s)");
   await expect(acc).toContainText("on held-out simulated flights");
-  await expect(sheet).toContainText("it has not found a faster route than the shortest one");
+  await expect(sheet).toContainText("While you fly it may offer a faster route when corridors ahead are slow; you decide.");
   await expect(sheet).not.toContainText("beats");
   await expect(page.getByTestId("ai-advisory")).toHaveText("Prototype · advisory only · not certified · not for flight · not ATC");
   await expect(page.getByTestId("disclaimer-line")).toBeVisible();
@@ -215,7 +216,7 @@ for (const night of [false, true]) {
         await page.screenshot({ path: `${SHOTS}/${state}-${size.name}-${tag}.png` });
       };
       await page.setViewportSize({ width: size.width, height: size.height });
-      await page.emulateMedia({ colorScheme: night ? "dark" : "light" });
+      await page.addInitScript((n) => { try { localStorage.setItem("aerolink.pilot.night", n); } catch { /* no storage */ } }, night ? "1" : "0"); // Day / Night chosen: screenshots must not depend on the clock
 
       // disclaimer first
       const m = await setupPilot(page, { paired: true, ackVersion: null, basemap: true });

@@ -5,7 +5,7 @@ import * as maplibregl from "maplibre-gl";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client.ts";
-import type { Flight, LiveAircraft, NetworkCollection, PilotMe, PilotSnapshot, TrafficLevel } from "../api/types.ts";
+import type { Flight, LiveAircraft, NetworkCollection, PilotMe, PilotSnapshot, TrafficEdge } from "../api/types.ts";
 import { DisclaimerModal } from "../disclaimer/DisclaimerModal.tsx";
 import { useDisclaimer } from "../disclaimer/DisclaimerProvider.tsx";
 import { AppShell } from "../layout/AppShell.tsx";
@@ -14,7 +14,7 @@ import { corridorLevels, indexNetwork } from "../map/network.ts";
 import { navigate } from "../router.tsx";
 import { FlightPanel } from "./FlightPanel.tsx";
 import { buildGuide, cardinalShort, corridorHighways } from "./guidance.ts";
-import { currentSite, destinationSites, edgeGeometry, favoriteSites, nodeCoords, optionLines, pathLine } from "./helpers.ts";
+import { currentSite, destinationSites, edgeGeometry, favoriteSites, HORIZON_FIELD, inFlightHorizon, loadHorizon, nodeCoords, optionLines, pathLine, saveHorizon, type Horizon } from "./helpers.ts";
 import { puckDiameter } from "./puckSize.ts";
 import { useNight } from "./night.ts";
 import { PlanPanel, type Plan } from "./PlanPanel.tsx";
@@ -25,7 +25,8 @@ import { usePilotSocket } from "./usePilotSocket.ts";
 import "./pilot.css";
 
 const NO_MAP_ROUTES: MapRoute[] = [];
-const NO_LEVELS: ReadonlyMap<string, TrafficLevel> = new Map();
+const NO_EDGES: TrafficEdge[] = [];
+const HORIZON_REFRESH_MS = 60_000;
 const GUIDE_PITCH = 55;
 const GUIDE_ZOOM = 11.5;
 const NM_M = 1852;
@@ -66,7 +67,16 @@ export function PilotView() {
   const [leaving, setLeaving] = useState(false);
   const [sheet, setSheet] = useState<"settings" | "ai" | null>(null);
   const [tripOpen, setTripOpen] = useState(false);
-  const [levels, setLevels] = useState<ReadonlyMap<string, TrafficLevel>>(NO_LEVELS);
+  const [trafficEdges, setTrafficEdges] = useState<TrafficEdge[]>(NO_EDGES);
+  /** How far ahead traffic is predicted (before a flight: the pilot's choice; remembered on this screen). */
+  const [horizon, setHorizonState] = useState<Horizon>(loadHorizon);
+  /** While flying the AI picks the horizon from the time left, recomputed at most once a minute. */
+  const [flightHorizon, setFlightHorizon] = useState<Horizon>(15);
+  const horizonCalc = useRef<{ flightId: string; at: number } | null>(null);
+  const setHorizon = useCallback((h: Horizon) => {
+    setHorizonState(h);
+    saveHorizon(h);
+  }, []);
   const [map, setMap] = useState<MlMap | null>(null);
   const [view, setView] = useState({ bearing: 0, pitch: 0, zoom: 9 });
   /** guidance: the pilot moved the map, so it stops following the aircraft until Re-center (or 10 s without touching it) */
@@ -112,13 +122,13 @@ export function PilotView() {
     void load();
   }, [load]);
 
-  // Corridors colored by the AI-predicted traffic (15 minutes ahead), refreshed once a minute.
+  // The predicted traffic per corridor (now, 15 and 30 min ahead), refreshed once a minute.
   useEffect(() => {
     if (!me) return;
     let stop = false;
     const pull = async () => {
       const t = await api.traffic();
-      if (!stop && t.ok) setLevels(corridorLevels(t.data.edges, "in_15_min"));
+      if (!stop && t.ok) setTrafficEdges(t.data.edges);
     };
     void pull();
     const id = setInterval(() => void pull(), 60_000);
@@ -181,6 +191,23 @@ export function PilotView() {
   const mapAircraft = useMemo<LiveAircraft[]>(() => (aircraft ? [aircraft, ...(snap?.nearby ?? [])] : (snap?.nearby ?? [])), [aircraft, snap]);
 
   const guiding = flight !== null && flight.status !== "landed";
+
+  // While flying: the horizon nearest the time left to the destination (live ETA, else the predicted one), at most once a minute.
+  useEffect(() => {
+    if (!guiding || !flight) {
+      horizonCalc.current = null;
+      return;
+    }
+    const last = horizonCalc.current;
+    const now = Date.now();
+    if (last && last.flightId === flight.flight_id && now - last.at < HORIZON_REFRESH_MS) return;
+    horizonCalc.current = { flightId: flight.flight_id, at: now };
+    const arrival = Date.parse(flight.live_eta ?? flight.predicted_eta);
+    const left = (arrival - (snap ? Date.parse(snap.server_time) || now : now)) / 60_000;
+    setFlightHorizon(Number.isFinite(left) ? inFlightHorizon(left) : 15);
+  }, [guiding, flight, snap]);
+
+  const levels = useMemo(() => corridorLevels(trafficEdges, HORIZON_FIELD[guiding ? flightHorizon : horizon]), [trafficEdges, guiding, flightHorizon, horizon]);
   const guide = useMemo(() => (guiding && flight && aircraft ? buildGuide(flight.option.path, coords, highways, names, aircraft) : null), [guiding, flight, aircraft, coords, highways, names]);
   const nowMs = snap ? Date.parse(snap.server_time) || Date.now() : Date.now();
 
@@ -464,6 +491,8 @@ export function PilotView() {
                 sites={sites}
                 names={names}
                 plan={plan}
+                horizon={horizon}
+                onOpenAi={() => setSheet("ai")}
                 onPlan={setPlan}
                 onSelect={(id) => setPlan((p) => (p ? { ...p, selectedId: id } : p))}
                 onFlight={(f) => {
@@ -497,7 +526,7 @@ export function PilotView() {
           )}
 
           {sheet === "settings" && <SettingsSheet mode={mode} onMode={setMode} connection={connection} callsign={me.callsign} aircraftId={me.aircraft_id} leaving={leaving} onLeave={() => void leave()} onClose={() => setSheet(null)} />}
-          {sheet === "ai" && <AiSheet onClose={() => setSheet(null)} />}
+          {sheet === "ai" && <AiSheet horizon={horizon} onHorizon={setHorizon} flying={guiding} onClose={() => setSheet(null)} />}
         </div>
 
         {map && guiding && guide && next && (

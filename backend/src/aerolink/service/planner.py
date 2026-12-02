@@ -27,7 +27,7 @@ from aerolink.forecast.gbm import GBMForecaster
 from aerolink.forecast.interface import Forecaster
 from aerolink.forecast.simdata import graph_context
 from aerolink.network import SERVED_TYPE, Network
-from aerolink.routing.aerolink import AeroLinkAdvisor, AeroLinkConfig
+from aerolink.routing.aerolink import AeroLinkAdvisor, AeroLinkConfig, clamp_time
 from aerolink.service.settings import Settings
 from aerolink.sim.state import FlightPlan
 from aerolink.traffic import TrafficForecast, forecast_traffic
@@ -314,7 +314,13 @@ class Planner:
 
     # --- options --------------------------------------------------------------------------------
     def _options(
-        self, origin: str, destination: str, t_s: float, planned: list[FlightPlan], extras: dict[str, Any]
+        self,
+        origin: str,
+        destination: str,
+        t_s: float,
+        planned: list[FlightPlan],
+        extras: dict[str, Any],
+        traffic_horizon_s: float | None = None,
     ) -> list[Option]:
         with self.lock:
             if self.method == "aerolink":
@@ -330,7 +336,9 @@ class Planner:
                         o.cost_terms["mu"],
                         cast(TrafficLevel, o.traffic),
                     )
-                    for o in eng.request_routes(origin, destination, t_s, planned, **extras)
+                    for o in eng.request_routes(
+                        origin, destination, t_s, planned, traffic_horizon_s=traffic_horizon_s, **extras
+                    )
                 ]
             forecast = self.traffic(planned, t_s)
             paths = self.network.shortest_paths(origin, destination, k=3)
@@ -343,7 +351,7 @@ class Planner:
                     0.0,
                     f"cruise {cruise:.0f}s",
                     0.0,
-                    self.level(forecast, destination, t_s + cruise),
+                    self.level(forecast, destination, clamp_time(t_s + cruise, t_s, traffic_horizon_s)),
                 )
                 for cruise, _, p in costs
             ]
@@ -358,13 +366,16 @@ class Planner:
         destination: str,
         now: datetime,
         planned: list[FlightPlan],
+        traffic_horizon_s: float | None = None,
     ) -> v5.RouteResponse:
         """Ranked route options as a contracts-v5 ``route-response``: the engine's cost terms mapped to the contract.
 
         ``cost.travel_time_s`` is T (cruise time plus predicted waits), ``cost.congestion_penalty`` is the engine's
         ``bunching_risk`` (P), ``cost.lambda`` its ``mu_risk_s`` and ``cost.total`` is C = T + lambda * P. The
         shortest-path baseline is always among the options and marked ``is_shortest``; the first option is the
-        recommended one. ``degraded`` is true when the ``cv`` fallback stood in for the configured forecaster.
+        recommended one. ``traffic_horizon_s`` is the prediction limit (traffic read no later than ``now + H``; ETAs are
+        unchanged); ``None`` reads the whole forecast. ``degraded`` is true when the ``cv`` fallback stood in for the
+        configured forecaster.
         """
         t_s = now.timestamp()
         degraded = (
@@ -397,7 +408,7 @@ class Planner:
         if origin == destination:
             return no_route("already at the destination")
         extras = self._engine_extras(t_s)  # built once: the options and the ETAs shown see the same observation
-        options = self._options(origin, destination, t_s, planned, extras)
+        options = self._options(origin, destination, t_s, planned, extras, traffic_horizon_s)
         if not options:
             return no_route(f"no corridor path from {origin} to {destination}")
         shortest = self.network.shortest_paths(origin, destination, k=1)[0]
@@ -406,7 +417,15 @@ class Planner:
             baseline = Option(shortest, t_s + cruise, 0.0, 0.0, f"cruise {cruise:.0f}s", 0.0, "low")
             options = [*options[:2], baseline]
         built = [
-            self._option_v5(o, t_s, planned, extras, is_recommended=i == 0, is_shortest=o.path == shortest)
+            self._option_v5(
+                o,
+                t_s,
+                planned,
+                extras,
+                is_recommended=i == 0,
+                is_shortest=o.path == shortest,
+                horizon_s=traffic_horizon_s,
+            )
             for i, o in enumerate(options[:3])
         ]
         texts = self._explanations(options[:3], built, t_s)
@@ -426,6 +445,7 @@ class Planner:
         *,
         is_recommended: bool,
         is_shortest: bool,
+        horizon_s: float | None = None,
     ) -> v5.RouteOption:
         etas = self._etas(o.path, t_s, planned, extras)
         at = {o.path[0]: t_s} | {e.node: e.eta_p50.timestamp() for e in etas}
@@ -436,7 +456,7 @@ class Planner:
         forecast = self.traffic(planned, t_s)
         segments = []
         for u, w in zip(o.path, o.path[1:], strict=False):
-            ends = [(n, at[n]) for n in (u, w) if n in at]
+            ends = [(n, clamp_time(at[n], t_s, horizon_s)) for n in (u, w) if n in at]
             levels = [self.level(forecast, n, t) for n, t in ends]
             expected = max(
                 (forecast.bins[n].p50_arrivals.get(int(t // 60.0), 0.0) for n, t in ends if n in forecast.bins),

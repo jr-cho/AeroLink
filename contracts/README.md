@@ -13,10 +13,11 @@ text; the screens get it from `GET /api/disclaimer`.
 | `route-request` | `POST /api/routes` | `route-request` |
 | `route-response` | the answer to a route request | `route-response` |
 | `route-selection` | `POST /api/flights` (the option the pilot picked) | `route-selection` |
+| `reroute-decision` | `POST /api/flights/{id}/reroute` (the pilot accepts or declines an in-flight reroute offer) | `reroute-decision` |
 | `flight` | `GET /api/flights/{id}`; `pilot-snapshot.flight`; `live-snapshot.flight_results[]` | `flight` |
 | `traffic` | `GET /api/traffic`; `live-snapshot.traffic` | `traffic` |
 | `live-snapshot` | `WS /ws/live` (Ops) | `live-snapshot` |
-| `pilot-snapshot` | `WS /ws/pilot` (one paired aircraft) | `pilot-snapshot` |
+| `pilot-snapshot` | `WS /ws/pilot` (one paired aircraft; carries the in-flight `reroute_offer`) | `pilot-snapshot` |
 
 Shared definitions (`common.schema.json`): ids, timestamps (RFC 3339, UTC), `lat`/`lon` in degrees, `alt_m` in meters
 above mean sea level, `heading_deg` in degrees clockwise from true north (0 to under 360), the `forecaster`
@@ -42,8 +43,21 @@ above mean sea level, `heading_deg` in degrees clockwise from true north (0 to u
   `alternative` say what they were with `is_recommended` / `is_shortest` (there is no `method`: an option is not
   "aerolink" just because the AI ranks the options). `alternative.role` is why it was simulated: `shortest` (the
   chosen option was the recommended one and not the shortest), `recommended` (the chosen one was the shortest and not
-  the recommended), or `next_best` (the chosen one was both: the best other flyable option). When there is no other
+  the recommended), or `next_best` (the chosen one was both: the best other flyable option), or `original` (the pilot accepted an
+  in-flight reroute: the alternative is the route the flight was on before it switched, simulated to the end; see
+  `flight/valid/landed-after-reroute.json`). When there is no other
   flyable option, `alternative` and `difference_s` are null and `alternative_reason` says why (otherwise it is null).
+* **Traffic horizon.** `route-request.traffic_horizon_min` is optional and is `0`, `15`, `30` or null (absent or null:
+  no limit). It caps how far ahead the route engine reads its traffic forecast: traffic for a point the aircraft
+  reaches later than now plus this many minutes is read at that limit instead. ETAs are not changed. See
+  `route-request/valid/pilot-with-horizon.json`.
+* **In-flight reroute offer.** `pilot-snapshot.reroute_offer` is null, or a faster way to the same destination
+  for the flight in progress: `offer_id`, `flight_id`, `switch_node` (the node still ahead of the aircraft where the
+  new route leaves the current one), `path` and `waypoints` (the whole new route, origin to destination),
+  `current_remaining_s` and `offered_remaining_s` (the time left on each, scored from the AI's leg times and the corridor
+  speeds aircraft are flying now), `saving_s`, a `reason` and an `explanation`. It is only an offer: the pilot answers
+  with a `reroute-decision`, and the offer disappears when the aircraft passes `switch_node`. An example with an
+  offer is `pilot-snapshot/valid/flying-with-reroute-offer.json`.
 * **Telemetry.** Only `schema_version`, `aircraft_id`, `timestamp`, `lat`, `lon`, `heading_deg` and
   `ground_speed_mps` are required. `alt_m` is optional. Three further optional fields exist because the live-track
   code needs them: `vertical_speed_mps` (with the ground speed it tells a parked aircraft from a hovering one),
@@ -261,6 +275,22 @@ selection `route_id` (now `option_id`); traffic `aircraft_id`, `message_id`, the
   "timestamp": "2026-11-24T12:30:40Z"
 }
 ```
+
+### Reroute decision
+
+```json
+{
+  "schema_version": "5.0",
+  "message_id": "0b0c7a52-6a4e-4a8f-8d0e-5c1e2f3a4b5c",
+  "offer_id": "7d3f6c1e-2b4a-4c8e-9f10-3a5b6c7d8e90",
+  "decision": "accept"
+}
+```
+
+`POST /api/flights/{flight_id}/reroute`, sent by the pilot of that aircraft. `offer_id` is the `reroute_offer.offer_id`
+being answered. `decision` is `accept` (the flight switches to the offered route) or `decline` (that route is not
+offered again on this flight). Answers: the updated `flight`; `409` `not_flying` or `offer_expired` (the offer is gone, or
+the aircraft already passed the switch node); `422` `route_not_flyable`.
 
 ### Flight
 
@@ -509,6 +539,7 @@ selection `route_id` (now `option_id`); traffic `aircraft_id`, `message_id`, the
       "level": "low",
       "expected_aircraft": 0.2
     }
-  ]
+  ],
+  "reroute_offer": null
 }
 ```

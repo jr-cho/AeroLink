@@ -196,7 +196,7 @@ for (const size of [
     test(`popup screenshot ${size.name} ${night ? "night" : "day"}`, async ({ page }) => {
       test.setTimeout(90_000);
       await page.setViewportSize({ width: size.width, height: size.height });
-      await page.emulateMedia({ colorScheme: night ? "dark" : "light" });
+      await page.addInitScript((n) => { try { localStorage.setItem("aerolink.pilot.night", n); } catch { /* no storage */ } }, night ? "1" : "0"); // Day / Night chosen: screenshots must not depend on the clock
       const m = await openPilot(page, { basemap: true });
       await requestOrlando(page);
       await page.getByRole("button", { name: "Go", exact: true }).click();

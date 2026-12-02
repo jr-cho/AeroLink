@@ -309,6 +309,11 @@ body.pilot-night .app.immersive .attribution { color: #95a0ad; }
 .segmented { display: flex; height: max(36px, calc(110 * var(--u))); padding: calc(6 * var(--u)); border-radius: 999px; background: var(--sub); gap: calc(6 * var(--u)); }
 .segmented button { flex: 1; border: 0; border-radius: 999px; background: none; font-size: var(--s46); font-weight: 500; color: var(--tx); min-height: 36px; }
 .segmented button.on { background: var(--thumb); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+.horizon-seg { height: auto; min-height: 56px; }
+.horizon-seg button { min-height: 48px; }
+.horizon-help { margin-top: calc(12 * var(--u)) !important; }
+.horizon-line { align-self: flex-start; display: inline-flex; align-items: center; min-height: 48px; padding: 0 max(14px, calc(40 * var(--u))); border: 0; border-radius: 999px; background: var(--card); color: var(--tx2); font-size: var(--s44); box-shadow: var(--shadow); }
+.horizon-line:hover { color: var(--tx); }
 .status-dot { display: inline-flex; align-items: center; gap: calc(16 * var(--u)); font-size: var(--s46); color: var(--tx3); }
 .status-dot i { width: max(10px, calc(28 * var(--u))); height: max(10px, calc(28 * var(--u))); border-radius: 50%; background: var(--ok); }
 .status-dot.warn i { background: var(--warn); }

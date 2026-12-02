@@ -107,6 +107,39 @@ export function currentSite(sites: Site[], a: Pick<LiveAircraft, "lat" | "lon"> 
   return best;
 }
 
+/** How far ahead the AI predicts traffic (minutes): for the map's corridor colors and the route options' prediction limit. */
+export type Horizon = 0 | 15 | 30;
+export const HORIZONS: readonly Horizon[] = [0, 15, 30];
+export const DEFAULT_HORIZON: Horizon = 15;
+export const HORIZON_LABEL: Record<Horizon, string> = { 0: "Now", 15: "15 min", 30: "30 min" };
+export const HORIZON_LINE: Record<Horizon, string> = { 0: "Traffic as it is now", 15: "Traffic predicted 15 min ahead", 30: "Traffic predicted 30 min ahead" };
+/** The `/api/traffic` field a horizon reads. */
+export const HORIZON_FIELD = { 0: "now", 15: "in_15_min", 30: "in_30_min" } as const satisfies Record<Horizon, string>;
+const HORIZON_KEY = "aerolink.pilot.horizon";
+
+/** The horizon this screen remembered (default 15 min). Storage may be missing or throw: the default then. */
+export function loadHorizon(): Horizon {
+  try {
+    const raw = localStorage.getItem(HORIZON_KEY);
+    return HORIZONS.find((h) => String(h) === raw) ?? DEFAULT_HORIZON;
+  } catch {
+    return DEFAULT_HORIZON;
+  }
+}
+
+export function saveHorizon(h: Horizon): void {
+  try {
+    localStorage.setItem(HORIZON_KEY, String(h));
+  } catch {
+    // no storage: the choice lasts until the page is reloaded
+  }
+}
+
+/** While flying the AI picks the horizon: the one nearest the minutes left to the destination (under 7.5 min: now, under 22.5: 15, else 30). */
+export function inFlightHorizon(minutesLeft: number): Horizon {
+  return minutesLeft < 7.5 ? 0 : minutesLeft < 22.5 ? 15 : 30;
+}
+
 export const OPTION_COLOR = { recommended: "#1a73e8", shortest: "#8430ce", other: "#e8710a" } as const;
 export type OptionKind = keyof typeof OPTION_COLOR;
 export const optionKind = (o: RouteOption): OptionKind => (o.is_recommended ? "recommended" : o.is_shortest ? "shortest" : "other");

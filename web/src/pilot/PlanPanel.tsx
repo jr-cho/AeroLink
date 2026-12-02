@@ -11,7 +11,7 @@ import { TRAFFIC_COLOR, TRAFFIC_LABEL } from "../shared/colors.ts";
 import { fmtClock, fmtDuration } from "../shared/format.ts";
 import { failureText, isSessionLost } from "./errors.ts";
 import { fmtClockShort, fmtTripNm } from "./guidance.ts";
-import { favoriteSites, optionKind, shortSiteName, siteName, uuid, worstLevel, type Site } from "./helpers.ts";
+import { favoriteSites, HORIZON_LINE, optionKind, shortSiteName, siteName, uuid, worstLevel, type Horizon, type Site } from "./helpers.ts";
 import { M_PER_NM } from "../shared/format.ts";
 
 export interface Plan {
@@ -30,6 +30,10 @@ interface Props {
   sites: Site[];
   names: ReadonlyMap<string, string>;
   plan: Plan | null;
+  /** how far ahead traffic is predicted (the AI sheet's choice) */
+  horizon: Horizon;
+  /** open the AI sheet (where the horizon is chosen) */
+  onOpenAi: () => void;
   onPlan: (p: Plan | null) => void;
   onSelect: (optionId: string) => void;
   onFlight: (f: Flight) => void;
@@ -110,7 +114,7 @@ export function fmtTileTime(seconds: number): string {
 }
 
 /** AI-predicted travel time to each tile's site (the recommended option of a route request), once per origin. undefined = loading, null = unavailable. */
-function useTileTimes(aircraftId: string, ids: readonly string[], enabled: boolean): Map<string, string | null> {
+function useTileTimes(aircraftId: string, ids: readonly string[], enabled: boolean, horizon: Horizon): Map<string, string | null> {
   const [times, setTimes] = useState<Map<string, string | null>>(new Map());
   const key = ids.join("|");
   useEffect(() => {
@@ -119,7 +123,7 @@ function useTileTimes(aircraftId: string, ids: readonly string[], enabled: boole
     setTimes(new Map());
     for (const id of ids) {
       void api
-        .routes({ schema_version: "5.0", message_id: uuid(), request_id: uuid(), aircraft_id: aircraftId, timestamp: new Date().toISOString(), destination_node: id })
+        .routes({ schema_version: "5.0", message_id: uuid(), request_id: uuid(), aircraft_id: aircraftId, timestamp: new Date().toISOString(), destination_node: id, traffic_horizon_min: horizon })
         .then((r) => {
           if (canceled) return;
           const opts = r.ok && r.data.status === "ok" ? r.data.options : [];
@@ -131,13 +135,13 @@ function useTileTimes(aircraftId: string, ids: readonly string[], enabled: boole
       canceled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aircraftId, key, enabled]);
+  }, [aircraftId, key, enabled, horizon]);
   return times;
 }
 
 type View = "browse" | "search" | "dest";
 
-export function PlanPanel({ aircraftId, origin, position, homeId, sites, names, plan, onPlan, onSelect, onFlight, onSessionLost }: Props) {
+export function PlanPanel({ aircraftId, origin, position, homeId, sites, names, plan, horizon, onOpenAi, onPlan, onSelect, onFlight, onSessionLost }: Props) {
   const [view, setView] = useState<View>("browse");
   const [why, setWhy] = useState(false);
   const [query, setQuery] = useState("");
@@ -165,17 +169,23 @@ export function PlanPanel({ aircraftId, origin, position, homeId, sites, names, 
     aircraftId,
     useMemo(() => tiles.map((t) => t.id), [tiles]),
     !hasPlan && view === "browse",
+    horizon,
   );
 
-  async function request(dest: string) {
-    if (busy) return;
+  /** The newest route request wins: an answer to an older one (the horizon changed meanwhile) is dropped. */
+  const seq = useRef(0);
+  /** `again`: the same destination asked again (the horizon changed): the options stay on screen until the new ones arrive. */
+  async function request(dest: string, again = false) {
+    if (busy && !again) return;
+    const mine = ++seq.current;
     setBusy("routes");
     setBusyDest(dest);
     setLastDest(dest);
     setError(null);
-    onPlan(null);
+    if (!again) onPlan(null);
     const request_id = uuid();
-    const r = await api.routes({ schema_version: "5.0", message_id: uuid(), request_id, aircraft_id: aircraftId, timestamp: new Date().toISOString(), destination_node: dest });
+    const r = await api.routes({ schema_version: "5.0", message_id: uuid(), request_id, aircraft_id: aircraftId, timestamp: new Date().toISOString(), destination_node: dest, traffic_horizon_min: horizon });
+    if (mine !== seq.current) return;
     setBusy(null);
     setBusyDest(null);
     if (!r.ok) {
@@ -191,6 +201,16 @@ export function PlanPanel({ aircraftId, origin, position, homeId, sites, names, 
     const pick = resp.options.find((o) => o.is_recommended) ?? resp.options[0]!;
     onPlan({ request_id, response: resp, selectedId: pick.option_id });
   }
+
+  // Changing the horizon while options are shown asks again for the same destination (a new request id; the selection resets).
+  const shownHorizon = useRef(horizon);
+  const planDest = plan?.response.options[0]?.path.at(-1) ?? null;
+  useEffect(() => {
+    if (shownHorizon.current === horizon) return;
+    shownHorizon.current = horizon;
+    if (planDest) void request(planDest, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [horizon]);
 
   async function useRoute() {
     const sel = plan?.response.options.find((o) => o.option_id === plan.selectedId);
@@ -286,6 +306,9 @@ export function PlanPanel({ aircraftId, origin, position, homeId, sites, names, 
           </p>
         )}
         {errorCard}
+        <button type="button" className="horizon-line" onClick={onOpenAi} data-testid="horizon-line">
+          {HORIZON_LINE[horizon]}
+        </button>
         <div role="radiogroup" aria-label="Route options" className="options" data-testid="options">
           {options.map((o) => {
             const kind = optionKind(o);

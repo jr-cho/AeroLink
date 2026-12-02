@@ -171,7 +171,7 @@ const pilotSnapshot = obj({
   route_congestion: arr(segment),
   reroute_offer: nullable(rerouteOffer),
 });
-const routeRequest = obj({ schema_version: schemaVersion, message_id: uuid, request_id: uuid, aircraft_id: aircraftId, timestamp, destination_node: nodeId });
+const routeRequest = obj({ schema_version: schemaVersion, message_id: uuid, request_id: uuid, aircraft_id: aircraftId, timestamp, destination_node: nodeId }, { traffic_horizon_min: nullable(lit(0, 15, 30)) });
 const routeSelection = obj({ schema_version: schemaVersion, message_id: uuid, request_id: uuid, aircraft_id: aircraftId, option_id: uuid, timestamp });
 const routeResponseBase = obj({
   schema_version: schemaVersion,

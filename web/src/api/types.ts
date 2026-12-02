@@ -169,6 +169,8 @@ export interface RouteRequest {
   aircraft_id: string;
   timestamp: string;
   destination_node: string;
+  /** How far ahead traffic is read for the options (minutes; 0 = as it is now). Absent or null reads the whole forecast. */
+  traffic_horizon_min?: 0 | 15 | 30 | null;
 }
 
 export interface RouteResponse {
