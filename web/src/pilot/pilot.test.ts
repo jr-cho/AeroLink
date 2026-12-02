@@ -93,6 +93,16 @@ describe("result wording", () => {
     const s = resultSentences({ chosen: { ...chosen, is_shortest: true }, alternative: alt("next_best"), difference_s: 120, alternative_reason: null })!;
     expect(`${s.alternative} ${s.difference}`).not.toMatch(/AI/);
   });
+  it("a switched flight compares against the original route, in whole minutes", () => {
+    const orig = (t: number) => ({ role: "original" as const, is_recommended: false, is_shortest: false, travel_time_s: t, simulated: true as const });
+    const saved = resultSentences({ chosen: { ...chosen, travel_time_s: 1500 }, alternative: orig(2460), difference_s: 960, alternative_reason: null })!;
+    expect(saved.alternative).toBe("On your original route this flight would have taken 41 min (simulated).");
+    expect(saved.difference).toBe("Switching saved about 16 min (simulated comparison).");
+    expect(resultSentences({ chosen, alternative: orig(1260), difference_s: -240, alternative_reason: null })!.difference).toBe("Switching cost about 4 min (simulated comparison).");
+    expect(resultSentences({ chosen, alternative: orig(1500), difference_s: 0, alternative_reason: null })!.difference).toBe("Switching made no difference (simulated comparison).");
+    expect(resultSentences({ chosen, alternative: orig(1520), difference_s: 20, alternative_reason: null })!.difference).toBe("Switching made no difference (simulated comparison).");
+    expect(flownLabel(chosen, "original")).toBe("Rerouted in flight");
+  });
   it("returns null without an alternative", () => {
     expect(resultSentences({ chosen, alternative: null, alternative_reason: "no other option was offered", difference_s: null })).toBeNull();
   });

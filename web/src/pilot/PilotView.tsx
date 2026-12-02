@@ -14,10 +14,11 @@ import { corridorLevels, indexNetwork } from "../map/network.ts";
 import { navigate } from "../router.tsx";
 import { FlightPanel } from "./FlightPanel.tsx";
 import { buildGuide, cardinalShort, corridorHighways } from "./guidance.ts";
-import { currentSite, destinationSites, edgeGeometry, favoriteSites, nodeCoords, optionLines } from "./helpers.ts";
+import { currentSite, destinationSites, edgeGeometry, favoriteSites, nodeCoords, optionLines, pathLine } from "./helpers.ts";
 import { puckDiameter } from "./puckSize.ts";
 import { useNight } from "./night.ts";
 import { PlanPanel, type Plan } from "./PlanPanel.tsx";
+import { RerouteOffer } from "./RerouteOffer.tsx";
 import { Shield } from "./Shield.tsx";
 import { AiSheet, SettingsSheet } from "./Sheets.tsx";
 import { usePilotSocket } from "./usePilotSocket.ts";
@@ -72,6 +73,9 @@ export function PilotView() {
   const [released, setReleased] = useState(false);
   /** The flight the pilot has finished with (ended, or its result card closed): snapshots that still carry it are ignored. */
   const dismissed = useRef<string | null>(null);
+  /** Reroute offers the pilot has already answered on this screen (offer ids): the popup never comes back for them. */
+  const [answered, setAnswered] = useState<readonly string[]>([]);
+  const [rerouteNotice, setRerouteNotice] = useState<string | null>(null);
   const flightRef = useRef<Flight | null>(null);
   flightRef.current = flight;
   const home = useRef<string | null>(null);
@@ -179,6 +183,36 @@ export function PilotView() {
   const guiding = flight !== null && flight.status !== "landed";
   const guide = useMemo(() => (guiding && flight && aircraft ? buildGuide(flight.option.path, coords, highways, names, aircraft) : null), [guiding, flight, aircraft, coords, highways, names]);
   const nowMs = snap ? Date.parse(snap.server_time) || Date.now() : Date.now();
+
+  // The faster-route popup: only for the flight on screen, only while it flies, and once per offer.
+  const snapOffer = snap?.reroute_offer ?? null;
+  const offer = snapOffer && flight?.status === "flying" && snapOffer.flight_id === flight.flight_id && !answered.includes(snapOffer.offer_id) ? snapOffer : null;
+  const offerId = offer?.offer_id;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const offerLine = useMemo(() => (offer ? pathLine(offer.path.slice(Math.max(0, offer.path.indexOf(offer.switch_node))), coords, edges) : null), [offerId, coords, edges]);
+  const answer = useCallback((id: string) => setAnswered((a) => (a.includes(id) ? a : [...a, id])), []);
+  useEffect(() => {
+    if (!rerouteNotice) return;
+    const t = setTimeout(() => setRerouteNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [rerouteNotice]);
+  // The offered route from the switch node onward (the part before it is the route already being flown), dashed, while the popup is open.
+  useEffect(() => {
+    if (!map || !offerLine || offerLine.length < 2) return;
+    const data = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: offerLine } } as const;
+    map.addSource("reroute-offer", { type: "geojson", data });
+    map.addLayer({ id: "reroute-offer-casing", type: "line", source: "reroute-offer", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": night ? "#1e1f20" : "#ffffff", "line-width": 11, "line-opacity": 0.9 } });
+    map.addLayer({ id: "reroute-offer-line", type: "line", source: "reroute-offer", layout: { "line-cap": "butt", "line-join": "round" }, paint: { "line-color": night ? "#ffb020" : "#e8710a", "line-width": 6, "line-dasharray": [1.6, 1.4] } });
+    return () => {
+      try {
+        if (map.getLayer("reroute-offer-line")) map.removeLayer("reroute-offer-line");
+        if (map.getLayer("reroute-offer-casing")) map.removeLayer("reroute-offer-casing");
+        if (map.getSource("reroute-offer")) map.removeSource("reroute-offer");
+      } catch {
+        // the map was removed first
+      }
+    };
+  }, [map, offerLine, night]);
 
   /** The design unit in px: 1/1066 of the screen height in landscape, 1/1040 of its width in portrait (design spec 0). */
   const unit = useCallback(() => {
@@ -440,6 +474,27 @@ export function PilotView() {
               />
             )}
           </div>
+
+          {offer && (
+            <RerouteOffer
+              key={offer.offer_id}
+              offer={offer}
+              onSwitched={(f) => {
+                answer(offer.offer_id);
+                setFlight(f);
+              }}
+              onClosed={(why) => {
+                answer(offer.offer_id);
+                if (why === "expired") setRerouteNotice("That route is no longer available.");
+              }}
+              onSessionLost={sessionLost}
+            />
+          )}
+          {rerouteNotice && (
+            <div className="reroute-notice" role="status" data-testid="reroute-notice">
+              {rerouteNotice}
+            </div>
+          )}
 
           {sheet === "settings" && <SettingsSheet mode={mode} onMode={setMode} connection={connection} callsign={me.callsign} aircraftId={me.aircraft_id} leaving={leaving} onLeave={() => void leave()} onClose={() => setSheet(null)} />}
           {sheet === "ai" && <AiSheet onClose={() => setSheet(null)} />}

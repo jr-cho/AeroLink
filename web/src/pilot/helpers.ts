@@ -155,7 +155,8 @@ export function siteName(names: ReadonlyMap<string, string>, id: string): string
 type ResultChosen = FlightResult["chosen"];
 
 /** What the pilot flew, from the two flags on `result.chosen`. */
-export function flownLabel(c: Pick<ResultChosen, "is_recommended" | "is_shortest">): string {
+export function flownLabel(c: Pick<ResultChosen, "is_recommended" | "is_shortest">, role?: AlternativeRole | null): string {
+  if (role === "original") return "Rerouted in flight";
   const rec = c.is_recommended;
   const short = c.is_shortest;
   if (rec && short) return "Recommended (also the shortest path)";
@@ -165,7 +166,7 @@ export function flownLabel(c: Pick<ResultChosen, "is_recommended" | "is_shortest
 }
 
 /** The name of the simulated route, from its role. */
-export const ALTERNATIVE_NAME: Record<AlternativeRole, string> = { shortest: "shortest", recommended: "AI-recommended", next_best: "next-best" };
+export const ALTERNATIVE_NAME: Record<AlternativeRole, string> = { shortest: "shortest", recommended: "AI-recommended", next_best: "next-best", original: "original" };
 
 /**
  * The factual sentences for the result card, or null when there was no alternative. `difference_s` = alternative -
@@ -177,6 +178,12 @@ export function resultSentences(r: FlightResult): { alternative: string; differe
   if (!alt) return null;
   const name = ALTERNATIVE_NAME[alt.role];
   const d = Math.round(r.difference_s ?? alt.travel_time_s - r.chosen.travel_time_s);
+  if (alt.role === "original") {
+    const alternative = `On your original route this flight would have taken ${fmtDuration(alt.travel_time_s)} (simulated).`;
+    const m = Math.round(Math.abs(d) / 60);
+    const difference = d > 0 && m >= 1 ? `Switching saved about ${m} min (simulated comparison).` : d < 0 && m >= 1 ? `Switching cost about ${m} min (simulated comparison).` : "Switching made no difference (simulated comparison).";
+    return { alternative, difference };
+  }
   const alternative = `On the ${name} route this flight would have taken ${fmtDuration(alt.travel_time_s)} (simulated).`;
   let difference: string;
   if (d > 0) difference = `The route flown was ${fmtDuration(d)} faster than the ${name} route (simulated comparison).`;

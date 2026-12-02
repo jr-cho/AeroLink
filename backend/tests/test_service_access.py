@@ -170,8 +170,8 @@ def test_no_password_literal_in_the_backend_source():
 
 def test_no_removed_feature_is_left_in_the_source():
     banned = re.compile(
-        r"mqtt|mosquitto|aiomqtt|clearance|reroute|watchdog|asyncpg|postgres|forward_auth|operators", re.I
-    )
+        r"mqtt|mosquitto|aiomqtt|clearance|watchdog|asyncpg|postgres|forward_auth|operators", re.I
+    )  # "reroute" is allowed again: the in-flight reroute offer came back as a pilot-decided feature (2026-12-02)
     legacy = re.compile(r"vehicle_type|VehicleType|medical", re.I)
     src = BACKEND / "src"
     # not scanned: airspace/ (offline Class B "clearance route" tooling, D9), the legally required disclaimer wording

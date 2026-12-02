@@ -85,8 +85,8 @@ test("the AI sheet opens and closes, quotes the accuracy numbers from the eval f
   await expect(sheet).toBeVisible();
   for (const h of ["What it predicts", "How it learned", "How well it does", "What the colors mean", "Limits"]) await expect(sheet.getByRole("heading", { name: h })).toBeVisible();
   const acc = sheet.getByTestId("ai-accuracy");
-  await expect(acc).toContainText(`(${Math.round(EVAL.gbm_mean_error_s)} s)`);
-  await expect(acc).toContainText(`(${Math.round(EVAL.cv_mean_error_s)} s)`);
+  await expect(acc).toContainText(`about ${Math.round(EVAL.gbm_mean_error_s / 60)} min, against ${Math.round(EVAL.cv_mean_error_s / 60)} min`);
+  await expect(acc).not.toContainText(" s)");
   await expect(acc).toContainText("on held-out simulated flights");
   await expect(sheet).toContainText("it has not found a faster route than the shortest one");
   await expect(sheet).not.toContainText("beats");

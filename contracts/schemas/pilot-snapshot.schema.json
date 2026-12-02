@@ -11,7 +11,8 @@
     "aircraft",
     "flight",
     "nearby",
-    "route_congestion"
+    "route_congestion",
+    "reroute_offer"
   ],
   "properties": {
     "schema_version": {
@@ -45,6 +46,16 @@
       "items": {
         "$ref": "common.schema.json#/$defs/segment_congestion"
       }
+    },
+    "reroute_offer": {
+      "oneOf": [
+        {
+          "$ref": "common.schema.json#/$defs/reroute_offer"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   }
 }

@@ -197,9 +197,9 @@ test("recommended differs from shortest: badges, both routes on the map, T/P/lam
   await expect(row("Travel time T")).toContainText("23 min");
   await expect(row("Congestion penalty P")).toContainText("0.05");
   await expect(row("Congestion penalty P")).toContainText("0.80");
-  await expect(row("Weight λ")).toContainText("600");
-  await expect(row("Total cost C")).toContainText("1530 s");
-  await expect(row("Total cost C")).toContainText("1860 s");
+  await expect(row("Weight λ")).toContainText("10");
+  await expect(row("Total cost C")).toContainText("26 min");
+  await expect(row("Total cost C")).toContainText("31 min");
   await expect(cmp.getByTestId("explanation")).toHaveText(EXPLANATION);
   await expect(page.getByTestId("segments")).toContainText("Light");
 });
@@ -306,7 +306,7 @@ test("select posts the option id and the request id; the flight shows live ETA a
   expect(m.flightPosts[0]).toMatchObject({ schema_version: "5.0", aircraft_id: AIRCRAFT_ID, option_id: OPT_AI, request_id: m.routePosts.at(-1).request_id });
   await expandTrip(page);
   await expect(page.getByTestId("eta-predicted")).toBeVisible();
-  await expect(page.getByTestId("eta-shift")).toHaveText("30 s later");
+  await expect(page.getByTestId("eta-shift")).toHaveText("1 min later");
   await page.getByRole("button", { name: /congestion ahead/ }).click();
   await expect(page.getByTestId("flight-segments").locator("li")).toHaveCount(8);
   // the map keeps only the flight's route now

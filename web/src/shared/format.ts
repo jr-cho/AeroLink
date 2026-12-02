@@ -1,11 +1,9 @@
 /** Small formatting helpers (ported from the old `shared/format.ts`; only what the new screens use). */
 
+/** Whole minutes only (user decision 2026-12-02: seconds change too often and distract the pilot). */
 export function fmtDuration(seconds: number): string {
-  const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s} s`;
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return m < 10 && r >= 10 ? `${m} min ${r} s` : `${m} min`;
+  const m = Math.round(Math.max(0, seconds) / 60);
+  return m < 1 ? "under 1 min" : `${m} min`;
 }
 
 /** Aviation units (user decision 2026-11-26): distance in nautical miles, speed in knots, altitude in feet.

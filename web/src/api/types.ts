@@ -80,8 +80,8 @@ export interface FlightSummary {
   live_eta: string | null;
 }
 
-/** Why the simulated alternative was flown: the shortest path, the recommended option, or the best other option. */
-export type AlternativeRole = "shortest" | "recommended" | "next_best";
+/** Why the simulated alternative was flown: the shortest path, the recommended option, or the best other option; `original` is the route the pilot was flying before accepting an in-flight reroute. */
+export type AlternativeRole = "shortest" | "recommended" | "next_best" | "original";
 
 export interface FlightResult {
   chosen: { is_recommended: boolean; is_shortest: boolean; predicted_arrival: string; actual_arrival: string; travel_time_s: number };
@@ -129,6 +129,29 @@ export interface LiveSnapshot {
   flight_results: Flight[];
 }
 
+/** In flight: a faster way to the same destination. Advisory: the pilot accepts or declines. */
+export interface RerouteOffer {
+  offer_id: string;
+  flight_id: string;
+  switch_node: string;
+  path: string[];
+  /** [lat, lon, alt_m] */
+  waypoints: [number, number, number][];
+  current_remaining_s: number;
+  offered_remaining_s: number;
+  /** current_remaining_s - offered_remaining_s, always > 0 */
+  saving_s: number;
+  reason: string;
+  explanation: string;
+}
+
+export interface RerouteDecision {
+  schema_version: "5.0";
+  message_id: string;
+  offer_id: string;
+  decision: "accept" | "decline";
+}
+
 export interface PilotSnapshot {
   schema_version: "5.0";
   server_time: string;
@@ -136,6 +159,7 @@ export interface PilotSnapshot {
   flight: Flight | null;
   nearby: LiveAircraft[];
   route_congestion: SegmentCongestion[];
+  reroute_offer: RerouteOffer | null;
 }
 
 export interface RouteRequest {
