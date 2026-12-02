@@ -1,8 +1,8 @@
-"""Message models for AeroLink contracts v4.0 (ARCHITECTURE §12).
+"""Message models for AeroLink contracts v5.0.
 
 The JSON Schemas in contracts/schemas/ are the source of truth. These Pydantic
 models mirror them for use in Python; tests/test_models.py proves the two agree
-on every example and on generated mutations.
+on every example and on generated mutations. ``contracts/README.md`` lists every message.
 
 Parse incoming JSON with `Model.model_validate_json(raw)`.
 """
@@ -10,22 +10,25 @@ Parse incoming JSON with `Model.model_validate_json(raw)`.
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel, model_validator
 
-SCHEMA_VERSION = "4.0"
+SCHEMA_VERSION = "5.0"
 
 # --- shared types (common.schema.json) ----------------------------------------
-SchemaVersion = Literal["4.0"]
+SchemaVersion = Literal["5.0"]
 AircraftId = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{1,31}$")]
 Callsign = Annotated[str, Field(pattern=r"^[A-Z0-9-]{2,10}$")]
 NodeId = Annotated[str, Field(pattern=r"^[a-z]{2}-[a-z0-9-]+$")]
 EdgeId = Annotated[str, Field(pattern=r"^[a-z]{2}-[a-z0-9-]+->[a-z]{2}-[a-z0-9-]+$")]
-VehicleType = Literal["passenger", "medical"]
 TrafficLevel = Literal["low", "moderate", "heavy"]
+ForecasterName = Literal["aerolink-gbm", "cv"]
+RouteMethod = Literal["shortest", "aerolink"]
+AircraftKind = Literal["demo", "unit", "sim"]
+AircraftStatus = Literal["idle", "paired", "flying", "parked"]
 Lat = Annotated[float, Field(ge=-90, le=90)]
 Lon = Annotated[float, Field(ge=-180, le=180)]
-AltMslM = Annotated[float, Field(ge=-100, le=10000)]
-CourseDeg = Annotated[float, Field(ge=0, lt=360)]
+AltM = Annotated[float, Field(ge=-100, le=10000)]
+HeadingDeg = Annotated[float, Field(ge=0, lt=360)]
 NonNeg = Annotated[float, Field(ge=0)]
 Probability = Annotated[float, Field(ge=0, le=1)]
 Timestamp = AwareDatetime
@@ -43,142 +46,176 @@ class Message(Strict):
 
 
 # --- telemetry -----------------------------------------------------------------
-class Position(Strict):
+class Telemetry(Strict):
+    """One position report. Single records and batches (``TelemetryPayload``) use the same record."""
+
+    schema_version: SchemaVersion
+    aircraft_id: AircraftId
+    timestamp: Timestamp
     lat: Lat
     lon: Lon
-    alt_msl_m: AltMslM
-
-
-class Motion(Strict):
+    alt_m: AltM | None = None
+    heading_deg: HeadingDeg
     ground_speed_mps: Annotated[float, Field(ge=0, le=150)]
-    course_deg: CourseDeg
-    vertical_speed_mps: Annotated[float, Field(ge=-50, le=50)]
+    vertical_speed_mps: Annotated[float, Field(ge=-50, le=50)] | None = None
+    fix: Literal["none", "2d", "3d"] | None = None
+    hdop: NonNeg | None = None
 
 
-class Fix(Strict):
-    type: Literal["none", "2d", "3d"]
-    hdop: NonNeg
-    satellites: Annotated[int, Field(ge=0, le=64)]
-    replayed: bool
+class TelemetryPayload(RootModel[Telemetry | Annotated[list[Telemetry], Field(min_length=1, max_length=100)]]):
+    """The body of ``POST /api/telemetry``: one record or a batch of 1 to 100."""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+
+    @property
+    def records(self) -> list[Telemetry]:
+        root = self.root
+        return list(root) if isinstance(root, list) else [root]
 
 
-class Telemetry(Message):
-    # v4.1 (additive, G2): a unit may report its callsign; 4.0 telemetry (no callsign) stays valid
-    schema_version: Literal["4.0", "4.1"]  # ty: ignore[incompatible-attribute-override]  # deliberate widening (additive 4.1)
-    callsign: Callsign | None = None
+# --- shared message parts ---------------------------------------------------------
+class EtaWindow(Strict):
+    time: Timestamp
+    p10: Timestamp
+    p90: Timestamp
+
+
+class Cost(Strict):
+    """C = T + lambda * P. ``congestion_penalty`` is the engine's bunching_risk, ``lambda_`` its mu_risk_s."""
+
+    model_config = ConfigDict(serialize_by_alias=True, validate_by_name=True, validate_by_alias=True)
+    travel_time_s: NonNeg
+    congestion_penalty: Probability
+    lambda_: NonNeg = Field(alias="lambda")
+    total: NonNeg
+
+
+class SegmentCongestion(Strict):
+    """Predicted congestion of one leg of a route at the time the aircraft reaches it."""
+
+    model_config = ConfigDict(serialize_by_alias=True, validate_by_name=True, validate_by_alias=True)
+    from_: NodeId = Field(alias="from")
+    to: NodeId
+    enter_at: Timestamp
+    level: TrafficLevel
+    expected_aircraft: NonNeg
+
+
+Waypoint = tuple[Lat, Lon, AltM]
+
+
+class RouteOption(Strict):
+    option_id: UUID
+    is_recommended: bool
+    is_shortest: bool
+    distance_m: NonNeg
+    path: Annotated[list[NodeId], Field(min_length=2)]
+    waypoints: Annotated[list[Waypoint], Field(min_length=2)]
+    eta: EtaWindow
+    cost: Cost
+    segments: Annotated[list[SegmentCongestion], Field(min_length=1)]
+    explanation: Annotated[str, Field(min_length=1, max_length=400)]
+
+
+class LiveAircraft(Strict):
+    id: AircraftId
+    callsign: Callsign
+    kind: AircraftKind
+    lat: Lat
+    lon: Lon
+    alt_m: AltM
+    heading_deg: HeadingDeg
+    ground_speed_mps: Annotated[float, Field(ge=0, le=150)]
+    status: AircraftStatus
+    last_seen: Timestamp
+
+
+class FlightSummary(Strict):
+    id: UUID
     aircraft_id: AircraftId
-    vehicle_type: VehicleType
-    timestamp: Timestamp
-    position: Position
-    motion: Motion
-    fix: Fix
-    active_flight_id: UUID | None
+    path: Annotated[list[NodeId], Field(min_length=2)]
+    origin: NodeId
+    destination: NodeId
+    predicted_eta: Timestamp
+    predicted_p10: Timestamp
+    predicted_p90: Timestamp
+    live_eta: Timestamp | None
 
 
-# --- route request / response ---------------------------------------------------
+class ChosenResult(Strict):
+    is_recommended: bool
+    is_shortest: bool
+    predicted_arrival: Timestamp
+    actual_arrival: Timestamp
+    travel_time_s: NonNeg
+
+
+class AlternativeResult(Strict):
+    """The same flight simulated on another option. ``role`` says which: the shortest path (the chosen one was the
+    recommended), the recommended option (the chosen one was the shortest), or the best other (it was both)."""
+
+    role: Literal["shortest", "recommended", "next_best"]
+    is_recommended: bool
+    is_shortest: bool
+    travel_time_s: NonNeg
+    simulated: Literal[True]
+
+
+class FlightResult(Strict):
+    """After landing: the chosen flight against the same flight simulated on another option (or none)."""
+
+    chosen: ChosenResult
+    alternative: AlternativeResult | None
+    alternative_reason: Annotated[str, Field(max_length=200)] | None  # why there is no alternative
+    difference_s: float | None  # alternative.travel_time_s - chosen.travel_time_s (positive: chosen was faster)
+
+    @model_validator(mode="after")
+    def _alternative_matches_reason(self) -> Self:
+        if (self.alternative is None) != (self.difference_s is None) or (self.alternative is None) == (
+            self.alternative_reason is None
+        ):
+            raise ValueError("alternative, difference_s and alternative_reason go together")
+        return self
+
+
+# --- route request / response / selection ------------------------------------------
 class RouteRequest(Message):
     request_id: UUID
     aircraft_id: AircraftId
-    vehicle_type: VehicleType
     timestamp: Timestamp
     destination_node: NodeId
-
-
-class CostTerms(Strict):
-    est_time_s: NonNeg
-    expected_wait_s: NonNeg
-    mu: NonNeg
-    bunching_risk: Probability
-
-
-class Eta(Strict):
-    node: NodeId
-    eta_p10: Timestamp
-    eta_p50: Timestamp
-    eta_p90: Timestamp
-
-
-Waypoint = tuple[Lat, Lon, AltMslM]
-
-
-class Segment(Strict):
-    """One leg of a route: the AI-predicted traffic level when the aircraft reaches its far end (U-API §1)."""
-
-    model_config = ConfigDict(serialize_by_alias=True)
-    from_: NodeId = Field(alias="from")
-    to: NodeId
-    eta_s: NonNeg  # epoch seconds (p50) of reaching ``to``
-    level: TrafficLevel
-
-
-class Route(Strict):
-    route_id: UUID
-    rank: Annotated[int, Field(ge=1, le=3)]
-    label: Literal["fastest", "alternative"]
-    distance_m: NonNeg
-    est_time_s: NonNeg
-    expected_wait_s: NonNeg
-    bunching_risk: Probability
-    traffic: TrafficLevel
-    cost_terms: CostTerms
-    reason: Annotated[str, Field(max_length=200)]
-    eta: Annotated[list[Eta], Field(min_length=1)]
-    waypoints: Annotated[list[Waypoint], Field(min_length=2)]
-    segments: list[Segment] = []  # optional on the wire: older units ignore it; the backend always sends it
 
 
 class RouteResponse(Message):
     request_id: UUID
     aircraft_id: AircraftId
-    revision: Annotated[int, Field(ge=0)]
     status: Literal["ok", "no_route", "error"]
-    method: Literal["classical", "aerolink"]
+    method: RouteMethod
     forecast_time: Timestamp
-    expires_at: Timestamp
-    forecaster: Annotated[str, Field(min_length=1)]
+    forecaster: ForecasterName
+    degraded: bool
     graph_version: Annotated[str, Field(min_length=1)]
     constraints_cycle: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
-    summary: Annotated[str, Field(max_length=400)] | None
     reason: Annotated[str, Field(max_length=200)] | None
-    routes: Annotated[list[Route], Field(max_length=3)]
+    options: Annotated[list[RouteOption], Field(max_length=3)]
 
     @model_validator(mode="after")
-    def _status_matches_routes(self) -> Self:
-        if self.status == "ok" and not self.routes:
-            raise ValueError("status ok needs at least one route")
-        if self.status != "ok" and (self.routes or self.reason is None):
-            raise ValueError("no_route/error carries a reason and no routes")
+    def _status_matches_options(self) -> Self:
+        if self.status == "ok" and not self.options:
+            raise ValueError("status ok needs at least one option")
+        if self.status != "ok" and (self.options or self.reason is None):
+            raise ValueError("no_route/error carries a reason and no options")
         return self
 
 
-# --- route selection / flight status --------------------------------------------
 class RouteSelection(Message):
     request_id: UUID
     aircraft_id: AircraftId
-    route_id: UUID
+    option_id: UUID
     timestamp: Timestamp
 
 
-class FlightStatus(Message):
-    aircraft_id: AircraftId
-    flight_id: UUID
-    status: Literal["planned", "active", "off_route", "replaced", "ended"]
-    reason: Annotated[str, Field(max_length=200)] | None
-    timestamp: Timestamp
-    detected_by: Literal["ai", "rule"] | None = None  # optional (contract §7): off_route only; who flagged it
-
-
-# --- traffic ---------------------------------------------------------------------
-class NearbyAircraft(Strict):
-    id: AircraftId
-    vehicle_type: VehicleType
-    lat: Lat
-    lon: Lon
-    alt_msl_m: AltMslM
-    course_deg: CourseDeg
-    off_route: bool
-
-
+# --- traffic / flight / snapshots ----------------------------------------------------
 class EdgeTraffic(Strict):
     edge: EdgeId
     now: TrafficLevel
@@ -186,43 +223,58 @@ class EdgeTraffic(Strict):
     in_30_min: TrafficLevel
 
 
-class Traffic(Message):
-    aircraft_id: AircraftId
+class Traffic(Strict):
+    schema_version: SchemaVersion
     forecast_time: Timestamp
-    aircraft: Annotated[list[NearbyAircraft], Field(max_length=50)]
-    edges: Annotated[list[EdgeTraffic], Field(max_length=100)]
+    edges: Annotated[list[EdgeTraffic], Field(max_length=200)]
 
 
-# --- health heartbeat (contract v4.1, additive: every v4.0 message is unchanged) --------------
-class HealthGnss(Strict):
-    fix: Literal["none", "2d", "3d"]
-    satellites: Annotated[int, Field(ge=0, le=64)]
-    hdop: NonNeg
-
-
-class Health(Strict):
-    """``aerolink/aircraft/{id}/health`` (and ``aerolink/sim/{id}/health``), every 10 s."""
-
-    schema_version: Literal["4.1"]
-    message_id: UUID
+class Flight(Strict):
+    schema_version: SchemaVersion
+    flight_id: UUID
     aircraft_id: AircraftId
-    timestamp: Timestamp
-    uptime_s: NonNeg
-    reset_reason: Annotated[str, Field(pattern=r"^[a-z0-9_]{1,32}$")]
-    wifi_rssi_dbm: Annotated[int, Field(ge=-127, le=0)]
-    gnss: HealthGnss
-    free_heap_bytes: Annotated[int, Field(ge=0)]
-    firmware_version: Annotated[str, Field(min_length=1, max_length=32)]
-    supply_mv: Annotated[int, Field(ge=0, le=60000)] | None = None
+    status: Literal["planned", "flying", "landed", "ended"]
+    option: RouteOption
+    predicted_eta: Timestamp
+    live_eta: Timestamp | None
+    result: FlightResult | None
+
+
+class SimInfo(Strict):
+    scenario: Annotated[str, Field(min_length=1)]
+    state: Annotated[str, Field(min_length=1)]
+    sim_time_s: NonNeg
+
+
+class LiveSnapshot(Strict):
+    schema_version: SchemaVersion
+    server_time: Timestamp
+    forecaster: ForecasterName
+    degraded: bool
+    sim: SimInfo
+    aircraft: list[LiveAircraft]
+    flights: list[FlightSummary]
+    traffic: Traffic
+    flight_results: list[Flight]
+
+
+class PilotSnapshot(Strict):
+    schema_version: SchemaVersion
+    server_time: Timestamp
+    aircraft: LiveAircraft
+    flight: Flight | None
+    nearby: Annotated[list[LiveAircraft], Field(max_length=50)]
+    route_congestion: list[SegmentCongestion]
 
 
 # Schema name (contracts/schemas/<name>.schema.json) -> model
-MODELS: dict[str, type[Strict]] = {
-    "telemetry": Telemetry,
+MODELS: dict[str, type[BaseModel]] = {
+    "telemetry": TelemetryPayload,
     "route-request": RouteRequest,
     "route-response": RouteResponse,
     "route-selection": RouteSelection,
-    "flight-status": FlightStatus,
     "traffic": Traffic,
-    "health": Health,
+    "flight": Flight,
+    "live-snapshot": LiveSnapshot,
+    "pilot-snapshot": PilotSnapshot,
 }

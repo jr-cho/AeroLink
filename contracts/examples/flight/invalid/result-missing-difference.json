@@ -1,0 +1,89 @@
+{
+  "schema_version": "5.0",
+  "flight_id": "c0ffee00-1234-4abc-8def-0123456789ab",
+  "aircraft_id": "demo-01",
+  "status": "landed",
+  "option": {
+    "option_id": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+    "is_recommended": true,
+    "is_shortest": false,
+    "distance_m": 81000.0,
+    "path": [
+      "ev-lal",
+      "wp-haines-city",
+      "wp-lake-wales",
+      "ev-orl"
+    ],
+    "waypoints": [
+      [
+        28.0395,
+        -81.9498,
+        300.0
+      ],
+      [
+        28.1021,
+        -81.721,
+        310.0
+      ],
+      [
+        28.5455,
+        -81.3342,
+        60.0
+      ]
+    ],
+    "eta": {
+      "time": "2026-11-24T12:49:10Z",
+      "p10": "2026-11-24T12:47:40Z",
+      "p90": "2026-11-24T12:51:50Z"
+    },
+    "cost": {
+      "travel_time_s": 1180.0,
+      "congestion_penalty": 0.04,
+      "lambda": 600.0,
+      "total": 1204.0
+    },
+    "segments": [
+      {
+        "from": "ev-lal",
+        "to": "wp-haines-city",
+        "enter_at": "2026-11-24T12:30:10Z",
+        "level": "low",
+        "expected_aircraft": 0.1
+      },
+      {
+        "from": "wp-haines-city",
+        "to": "wp-lake-wales",
+        "enter_at": "2026-11-24T12:38:00Z",
+        "level": "low",
+        "expected_aircraft": 0.3
+      },
+      {
+        "from": "wp-lake-wales",
+        "to": "ev-orl",
+        "enter_at": "2026-11-24T12:44:30Z",
+        "level": "low",
+        "expected_aircraft": 0.2
+      }
+    ],
+    "explanation": "Recommended: about 20 min to Orlando Executive, light traffic. It takes 1 min longer than the shortest path but avoids predicted heavy traffic at Auburndale."
+  },
+  "predicted_eta": "2026-11-24T12:49:10Z",
+  "live_eta": "2026-11-24T12:49:40Z",
+  "result": {
+    "chosen": {
+      "is_recommended": true,
+      "is_shortest": false,
+      "predicted_arrival": "2026-11-24T12:49:10Z",
+      "actual_arrival": "2026-11-24T12:49:40Z",
+      "travel_time_s": 1170.0
+    },
+    "alternative": {
+      "role": "shortest",
+      "is_recommended": false,
+      "is_shortest": true,
+      "travel_time_s": 1290.0,
+      "simulated": true
+    },
+    "alternative_reason": null
+  }
+}

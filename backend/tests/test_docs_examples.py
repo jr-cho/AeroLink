@@ -1,47 +1,54 @@
-"""The JSON examples in ARCHITECTURE §12.2 must match the schemas' fields.
-
-The doc examples use "…" as a placeholder value, so this checks structure
-(every top-level field exists in the schema, every required field is present),
-not values. Full value checks live in contracts/examples/.
+"""The JSON examples in ``contracts/README.md`` must be real: each one validates against its schema, and is the same
+document as the matching file under ``contracts/examples/valid``.
 """
 
 import json
 import re
 
 import pytest
-from conftest import REPO, SCHEMAS, load
+from conftest import EXAMPLES, REPO, load, validator
 
-DOC = REPO / "docs" / "ARCHITECTURE.md"
+README = REPO / "contracts" / "README.md"
 
-# Heading in §12.2 -> schema name
+# README heading -> (schema, example file)
 SECTIONS = {
-    "Telemetry": "telemetry",
-    "Route request": "route-request",
-    "Route response": "route-response",
-    "Route selection": "route-selection",
-    "Flight status": "flight-status",
-    "Traffic": "traffic",
+    "Telemetry (one record)": ("telemetry", "basic"),
+    "Telemetry (batch)": ("telemetry", "batch"),
+    "Route request": ("route-request", "pilot-to-orl"),
+    "Route response": ("route-response", "ok-two-options"),
+    "Route selection": ("route-selection", "pick-recommended"),
+    "Flight": ("flight", "landed-with-result"),
+    "Traffic": ("traffic", "now-and-predicted"),
+    "Live snapshot": ("live-snapshot", "basic"),
+    "Pilot snapshot": ("pilot-snapshot", "flying"),
 }
 
 
-def _doc_examples() -> dict[str, dict]:
-    text = DOC.read_text()
-    section = text[text.index("### 12.2") : text.index("### 12.3")]
+def _readme_examples() -> dict[str, object]:
+    text = README.read_text()
     found = {}
-    for title, name in SECTIONS.items():
-        m = re.search(rf"\*\*{re.escape(title)}\*\*\s*```json\n(.*?)```", section, re.S)
-        assert m, f"no JSON example under **{title}** in ARCHITECTURE §12.2"
-        found[name] = json.loads(m.group(1))
+    for title in SECTIONS:
+        m = re.search(rf"### {re.escape(title)}\n\n```json\n(.*?)```", text, re.S)
+        assert m, f"no JSON example under '### {title}' in contracts/README.md"
+        found[title] = json.loads(m.group(1))
     return found
 
 
-EXAMPLES = _doc_examples()
+EXAMPLES_IN_README = _readme_examples()
 
 
-@pytest.mark.parametrize("name", list(SECTIONS.values()))
-def test_doc_example_fields_match_schema(name: str):
-    schema = load(SCHEMAS / f"{name}.schema.json")
-    example = EXAMPLES[name]
-    assert set(example) <= set(schema["properties"]), set(example) - set(schema["properties"])
-    assert set(schema["required"]) <= set(example), set(schema["required"]) - set(example)
-    assert example["schema_version"] == "4.0"
+@pytest.mark.parametrize("title", list(SECTIONS))
+def test_readme_example_is_valid_and_matches_the_example_file(title: str):
+    schema, name = SECTIONS[title]
+    example = EXAMPLES_IN_README[title]
+    assert not list(validator(schema).iter_errors(example))
+    assert example == load(EXAMPLES / schema / "valid" / f"{name}.json")
+
+
+def test_readme_shows_every_message():
+    schemas = {p.name.removesuffix(".schema.json") for p in (REPO / "contracts" / "schemas").glob("*.schema.json")}
+    assert schemas - {"common"} == {schema for schema, _ in SECTIONS.values()}
+
+
+def test_readme_names_the_current_version():
+    assert "# AeroLink contracts v5.0" in README.read_text()

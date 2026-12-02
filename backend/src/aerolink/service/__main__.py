@@ -1,13 +1,16 @@
-"""Run the backend: ``python -m aerolink.service`` (after ``alembic upgrade head``)."""
+"""Run the backend: ``python -m aerolink.service`` (applies ``alembic upgrade head`` first)."""
 
 import logging
 import os
 
 import uvicorn
 
-logging.basicConfig(
-    level=os.environ.get("LOG_LEVEL", "info").upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-)
+from aerolink.service.app import migrate
+from aerolink.service.settings import Settings
+
+settings = Settings.from_env()
+logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+migrate(settings)
 uvicorn.run(
     "aerolink.service.app:create_app",
     factory=True,

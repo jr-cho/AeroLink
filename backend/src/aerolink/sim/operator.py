@@ -1,8 +1,8 @@
 """Simulated vertiport/fleet operator (PLAN E3.2, split out in E3.3 T0).
 
-The operator hands out pad slots from the FIFO queues and dispatches medical
-flights to the nearest idle aircraft. It is part of the simulated world, not of
-AeroLink, which never schedules or approves flights.
+The operator hands out pad slots from the FIFO queues and departs scheduled legs.
+It is part of the simulated world, not of AeroLink, which never schedules or
+approves flights.
 """
 
 from __future__ import annotations
@@ -11,22 +11,8 @@ from typing import TYPE_CHECKING
 
 from aerolink.network import Network
 from aerolink.sim import pads as padlib
-from aerolink.sim.demand import (
-    ScheduleEntry,
-    _seconds_to_time,
-    _time_to_seconds,
-    choose_incident_site,
-    find_nearest_idle_medical_aircraft,
-    next_medical_dispatch_s,
-)
-from aerolink.sim.events import (
-    DISPATCH_EXPIRED,
-    DISPATCH_ON_SITE,
-    DISPATCH_UNSERVICEABLE,
-    SCHEDULE_CONFLICT,
-    SCHEDULED_DEPARTURE,
-)
-from aerolink.sim.reach import in_service_area
+from aerolink.sim.demand import ScheduleEntry, _seconds_to_time
+from aerolink.sim.events import SCHEDULE_CONFLICT, SCHEDULED_DEPARTURE
 from aerolink.sim.state import WorldState
 
 if TYPE_CHECKING:
@@ -42,28 +28,13 @@ class Operator:
         self.network = network
         self.world = world
         self.cfg = cfg  # replaced by Controller.cfg's setter, so it never goes stale
-        self.pending_dispatches: list[dict] = []
-        self.next_dispatch_s = next_medical_dispatch_s(0.0, world.rng, cfg.demand.medical_dispatch_mean_interval_s)
         self.schedule: list[ScheduleEntry] = cfg.schedule if hasattr(cfg, "schedule") else []
         # scheduled legs held on the ground for a pad slot: they leave when the hold ends
         self.pending_scheduled: list[dict] = []
-        self._incidents_raised: set[int] = set()
 
     @property
     def start_local_hour(self) -> float:
         return getattr(self.cfg, "start_local_hour", 7.0)
-
-    def dispatch_medical(self, node_id: str, *, scripted: bool = False) -> None:
-        """Scripted medical incident at ``node_id``; served by the nearest idle aircraft
-        that can get there and home again. Outside the fleet's service area it is
-        logged as ``dispatch_unserviceable`` and dropped."""
-        if "medical" not in self.network.serves(node_id):
-            raise ValueError(f"{node_id} is not a medical site")
-        self._log("medical_incident", None, node=node_id, scripted=scripted)
-        if not in_service_area(self.network, self.world.aircraft, node_id):
-            self._log(DISPATCH_UNSERVICEABLE, None, node=node_id)
-            return
-        self.pending_dispatches.append({"node": node_id, "t": self.world.t})
 
     def _log(self, kind: str, aircraft_id: str | None = None, **data) -> None:
         event = {"t": round(self.world.t, 6), "kind": kind}
@@ -71,64 +42,6 @@ class Operator:
             event["aircraft_id"] = aircraft_id
         event.update(data)
         self.world.events.append(event)
-
-    def medical_demand(self) -> list[dict]:
-        """Generate new incidents and return the list of pending dispatches."""
-        self._scripted_incidents()
-        cfg = self.cfg.demand
-        while self.next_dispatch_s is not None and self.next_dispatch_s <= self.world.t:
-            site = choose_incident_site(self.world, self.network, self.world.rng)
-            if site is not None:
-                self.pending_dispatches.append({"node": site, "t": self.next_dispatch_s})
-                self._log("medical_incident", None, node=site)
-            self.next_dispatch_s = next_medical_dispatch_s(
-                self.next_dispatch_s, self.world.rng, cfg.medical_dispatch_mean_interval_s
-            )
-        return list(self.pending_dispatches)
-
-    def _scripted_incidents(self) -> None:
-        """Raise each scenario ``medical_incidents`` entry once, when its local time arrives."""
-        for i, item in enumerate(getattr(self.cfg, "medical_incidents", [])):
-            if i in self._incidents_raised:
-                continue
-            due_s = (_time_to_seconds(item["at_local"]) - self.start_local_hour * 3600.0) % 86_400.0
-            if self.world.t >= due_s:
-                self._incidents_raised.add(i)
-                self.dispatch_medical(item["node"], scripted=True)
-
-    def resolve_dispatches(self, depart_callback) -> None:
-        """Assign each pending dispatch to the nearest idle medical aircraft. An
-        idle aircraft already parked at the site (it landed there after the
-        incident was raised) serves it without a flight. With
-        ``medical_dispatch_timeout_s`` set, dispatches nobody has taken in time
-        are dropped as ``dispatch_expired``."""
-        timeout = self.cfg.demand.medical_dispatch_timeout_s
-        still: list[dict] = []
-        for d in self.pending_dispatches:
-            if timeout is not None and self.world.t - d["t"] > timeout:
-                self._log(DISPATCH_EXPIRED, None, node=d["node"], waited_s=round(self.world.t - d["t"], 6))
-                continue
-            energy_cfg = self.cfg.energy if self.cfg.world.energy else None
-            aid = find_nearest_idle_medical_aircraft(self.world, d["node"], self.network, energy_cfg)
-            if aid is None:
-                still.append(d)
-                continue
-            ac = self.world.aircraft[aid]
-            if ac.current_node == d["node"]:
-                self._log(DISPATCH_ON_SITE, aid, node=d["node"], response_time_s=round(self.world.t - d["t"], 6))
-                continue
-            # A dispatch that can't leave yet (e.g. ground hold) is retried every step; its
-            # "route unavailable" is one event per dispatch, not one per retry.
-            if not depart_callback(
-                ac,
-                d["node"],
-                purpose="medical_dispatch",
-                dispatch_t=d["t"],
-                log_unavailable=not d.get("unavailable_logged"),
-            ):
-                d["unavailable_logged"] = True
-                still.append(d)
-        self.pending_dispatches = still
 
     def grant_pads(self) -> None:
         """Hand free slots to queued aircraft; low-energy emergencies go first."""
@@ -177,10 +90,10 @@ class Operator:
 
         energy_cfg = self.cfg.energy if self.cfg.world.energy else None
         best: tuple[float, str] | None = None
-        for site in sorted(self.network.nodes_for(ac.vehicle_type)):
+        for site in sorted(self.network.destinations()):
             if site == here or not padlib.has_parking(self.world.pads[site]):
                 continue
-            paths = self.network.shortest_paths(here, site, vehicle_type=ac.vehicle_type, k=1)
+            paths = self.network.shortest_paths(here, site, k=1)
             if not paths or not path_fits(self.network, ac, paths[0], energy_cfg):
                 continue
             d = self.network.route_length_m(paths[0])
@@ -192,8 +105,8 @@ class Operator:
         """Trigger scheduled departures whose local time has arrived.
 
         The assigned aircraft (by id or type) is reserved until the departure
-        time.  If unavailable at that moment, the operator tries one alternate
-        of the same type; if no aircraft can depart, the leg is skipped and
+        time.  If unavailable at that moment, the operator tries one alternate;
+        if no aircraft can depart, the leg is skipped and
         ``schedule_conflict`` is logged.
         """
         self._retry_scheduled(depart_callback)
@@ -272,7 +185,7 @@ class Operator:
         from aerolink.sim.reach import path_fits
 
         energy_cfg = self.cfg.energy if self.cfg.world.energy else None
-        paths = self.network.shortest_paths(entry.origin, entry.destination, vehicle_type=ac.vehicle_type, k=1)
+        paths = self.network.shortest_paths(entry.origin, entry.destination, k=1)
         if not paths:
             return True, True
         return (

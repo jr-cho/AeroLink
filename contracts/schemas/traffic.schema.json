@@ -2,73 +2,24 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://aerolink.dev/schemas/traffic.schema.json",
   "title": "Traffic",
-  "description": "Nearby aircraft and traffic levels for one device, every 5 s.",
+  "description": "Predicted traffic level of every corridor edge now, in 15 minutes and in 30 minutes.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema_version",
-    "message_id",
-    "aircraft_id",
     "forecast_time",
-    "aircraft",
     "edges"
   ],
   "properties": {
     "schema_version": {
       "$ref": "common.schema.json#/$defs/schema_version"
     },
-    "message_id": {
-      "$ref": "common.schema.json#/$defs/uuid"
-    },
-    "aircraft_id": {
-      "$ref": "common.schema.json#/$defs/aircraft_id"
-    },
     "forecast_time": {
       "$ref": "common.schema.json#/$defs/timestamp"
     },
-    "aircraft": {
-      "type": "array",
-      "maxItems": 50,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "id",
-          "vehicle_type",
-          "lat",
-          "lon",
-          "alt_msl_m",
-          "course_deg",
-          "off_route"
-        ],
-        "properties": {
-          "id": {
-            "$ref": "common.schema.json#/$defs/aircraft_id"
-          },
-          "vehicle_type": {
-            "$ref": "common.schema.json#/$defs/vehicle_type"
-          },
-          "lat": {
-            "$ref": "common.schema.json#/$defs/lat"
-          },
-          "lon": {
-            "$ref": "common.schema.json#/$defs/lon"
-          },
-          "alt_msl_m": {
-            "$ref": "common.schema.json#/$defs/alt_msl_m"
-          },
-          "course_deg": {
-            "$ref": "common.schema.json#/$defs/course_deg"
-          },
-          "off_route": {
-            "type": "boolean"
-          }
-        }
-      }
-    },
     "edges": {
       "type": "array",
-      "maxItems": 100,
+      "maxItems": 200,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -80,8 +31,7 @@
         ],
         "properties": {
           "edge": {
-            "type": "string",
-            "pattern": "^[a-z]{2}-[a-z0-9-]+->[a-z]{2}-[a-z0-9-]+$"
+            "$ref": "common.schema.json#/$defs/edge_id"
           },
           "now": {
             "$ref": "common.schema.json#/$defs/traffic_level"

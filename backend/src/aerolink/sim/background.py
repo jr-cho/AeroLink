@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Literal
 
 import numpy as np
 
@@ -34,7 +33,6 @@ class BackgroundAircraft:
     """A non-cooperative aircraft following a fixed 4D track."""
 
     aircraft_id: str
-    vehicle_type: Literal["background"] = "background"
     path: list[str] = field(default_factory=list)
     times_s: list[float] = field(default_factory=list)
     alt_msl_m: float = 150.0
@@ -84,7 +82,7 @@ def generate_tracks(
         if not candidates:
             continue
         destination = candidates[int(rng.integers(len(candidates)))]
-        paths = network.shortest_paths(origin, destination, vehicle_type="passenger", k=1)
+        paths = network.shortest_paths(origin, destination, k=1)
         if not paths:
             continue
         path = paths[0]
@@ -97,7 +95,7 @@ def generate_tracks(
         times = [start]
         cumulative = start
         for a, b in zip(path[:-1], path[1:], strict=False):
-            cumulative += (network.route_distance_m(a, b, "passenger") or network.edge_between(a, b).length_m) / speed
+            cumulative += (network.route_distance_m(a, b) or network.edge_between(a, b).length_m) / speed
             times.append(cumulative)
         aircraft.append(
             BackgroundAircraft(
@@ -153,7 +151,7 @@ def step_background(
                 )
             )
             continue
-        seg_len = network.route_distance_m(start, end, "passenger") or edge.length_m
+        seg_len = network.route_distance_m(start, end) or edge.length_m
         frac = (t_s - ac.times_s[idx]) / max(1e-9, ac.times_s[idx + 1] - ac.times_s[idx])
         frac = max(0.0, min(1.0, frac))
         along = frac * seg_len

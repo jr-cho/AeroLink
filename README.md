@@ -1,252 +1,160 @@
 # AeroLink
 
-**Navigation for Florida's low-altitude air corridors, with AI traffic prediction: Google Maps for eVTOL passenger and medical flights.**
+**AI traffic prediction and route advice for low-altitude air corridors in Florida: a prototype for eVTOL aircraft.**
 
-A pilot picks a destination. AeroLink shows route options on a map with **AI-predicted traffic and arrival times**, and suggests a faster route when traffic builds up. AeroLink Ops, used by AeroLink or vertiport operations staff, sees every route and the predicted congestion on a dashboard. Real air traffic control (ATC) still talks to pilots by radio, as today. Corridors are modeled on FDOT's Aerial Highway Network, connecting Tampa, Lakeland, Orlando, and Sebring.
+A pilot picks a destination before departure. AeroLink lists the candidate routes on a map, shows the shortest path next to the one it recommends, and says why. The recommendation uses **AI-predicted arrival times and corridor congestion**, so it can see a developing delay before the aircraft reaches it. On this network the AI has not yet recommended a different route than shortest path in any evaluation scenario (see Results). AeroLink Ops, a dashboard for operations staff, shows live aircraft, current and predicted corridor traffic, and how predictions compare with what happened. Corridors are modeled on FDOT's Aerial Highway Network and connect Tampa, Lakeland, Orlando and Sebring.
 
-AeroLink advises; it does not control. The backend uses the FAA's traffic-management concepts (planned flights, landing-pad capacity, off-route detection) as **calculations** to predict traffic well, but it never approves, rejects, or holds a flight. The pilot always chooses and remains pilot in command. Ops can send an advisory reroute that the pilot may accept or decline. Real ATC advises or instructs by voice radio. Ops can note that an ATC clearance or tower contact has happened, and the pilot sees "Ops noted: ATC clearance obtained"; that note is information, never a gate.
+> **Prototype · advisory only · not certified · not for flight · not ATC.** AeroLink recommends; it never approves, rejects, holds or controls a flight. The pilot in command decides, and real air traffic control stays by voice radio. It is a simulation-based engineering prototype, not an FAA-approved service, a surveillance system or a collision-avoidance system, and it is not affiliated with the FAA, FDOT or any airport. Commercial and military airspace are no-go constraints.
 
-**Scope:** low-altitude passenger and medical eVTOL flights only. No aerial cargo or drone delivery. Commercial and military airspace are no-go constraints; AeroLink does not route airliners or military aircraft.
-
-> **Not for flight.** AeroLink is a simulation-based engineering prototype. It is not certified equipment, an FAA-approved service provider, a surveillance system, an ATC service, or a collision avoidance system. It is not affiliated with the FAA, FDOT or any airport.
-
-**Status:** M1 to M5 are complete (contracts, airspace and network, simulator and classical baseline, AI forecasting, real-data models and ablations). M6, the live system, is built: backend, web map, pilot screen, AeroLink Ops dashboard, live ADS-B, health and watchdogs. M7 to M9 (unit hardware and firmware, deployment, demo) are not done; a test client (`scripts/fake_unit.py`) stands in for the unit.
+> **For judges.** Open the site, choose **Ops**, and log in as `Judge`. The password is given out by the team in person and is **never written in this repository**. On `/ops` every demo aircraft shows a QR code: scan one with a phone and the phone becomes that aircraft's pilot dashboard. The 6-minute demo script is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
 | Document | Contents |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | network, constraints, classical baseline, AI, route engine, evaluation, real-data validation, services, contracts, interface, hardware |
-| [docs/PLAN.md](docs/PLAN.md) | milestones, epics, acceptance criteria, risks, post-MVP backlog |
-| [docs/HACKATHON.md](docs/HACKATHON.md) | theme and rules fit, Lakeland demo script, judge Q&A, sources |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | components, data flow, contracts, API, the model, the route engine, the simulator, storage, access, deployment, limitations |
+| [docs/PLAN.md](docs/PLAN.md) | the project plan, milestones, definition of done, decisions and scope changes |
+| [docs/HACKATHON.md](docs/HACKATHON.md) | theme fit, demo script, judge access, anticipated questions |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | upgrade runbook for the server, real-phone check, backups |
+| [docs/IMAGES.md](docs/IMAGES.md) | the two container images |
+| [docs/REAL-WORLD.md](docs/REAL-WORLD.md) | what would have to happen before real-world use |
+| [contracts/README.md](contracts/README.md) | message contracts v5, including the physical unit's telemetry request |
+| [backend/eval-results/README.md](backend/eval-results/README.md) | the committed results and the commands that reproduce them |
 
 ---
 
-## Why AI
+## How the AI is used
 
-A navigation app is only as good as its traffic prediction. The classical approach assumes aircraft fly their planned timing exactly and that all traffic is known in advance. Neither is true:
+**AI predicts; deterministic code builds and ranks routes.** One LightGBM model (`aerolink-gbm`) predicts how long an aircraft will take to reach each point of a route, with a calibrated p10 to p90 window (MAPIE conformal prediction). Along with the aircraft's own state it takes the **observed** speed of other aircraft on the route's corridors, so it can predict a delay that is developing before the aircraft gets there. The predicted arrival times of all planned flights give a predicted congestion level per corridor and minute. The route engine then ranks each candidate path by
 
-| Classical assumption | Reality | AeroLink AI |
+`C = T + λ·P`
+
+where `T` is the predicted travel time (cruise plus predicted pad and junction waits), `P` is the predicted congestion penalty (0 to 1) at the times the aircraft reaches each leg, and `λ` is a fixed weight in seconds per unit of `P`. The same inputs always give the same ranking. Routes are paths in a fixed corridor graph, so the AI changes times and ranking, never the geometry. The baseline it is compared with is plain shortest path (`B0`). If the model cannot be loaded, the service falls back to a constant-velocity forecaster (`cv`) and shows a "degraded" badge.
+
+## Results
+
+All scenarios are **simulated**. On the real corridor network every alternative route is longer than the shortest by more than normal simulated congestion costs, so on ordinary scenarios the AI correctly agrees with shortest path ([PLAN §9](docs/PLAN.md#9-decisions-and-scope-changes-2026-11-30)). The demo scenario `demo_congestion` adds a **synthetic, labeled** slowdown on one corridor that the route engine is not told about; the AI has to infer it from the slow aircraft it observes. Per-scenario results, including where the AI does not help, are in [`backend/eval-results/eval.md`](backend/eval-results/eval.md) (machine-readable: `eval.json`).
+
+| Measurement (harness, `backend/eval-results/eval.md`) | B0 mean / p95 (s) | AI mean / p95 (s) | AI minus B0 (s) |
+|---|---|---|---|
+| Demo `demo_congestion`, 10 trips (synthetic slowdown) | 2,489.5 / 2,782 | 2,489.5 / 2,782 | +0.0 |
+| All 9 scenarios | per scenario in `eval.md` | same as B0 | +0.0 in all 9 |
+
+The AI recommends a different route than shortest path on 0 of the trips in every scenario, the demo included (`eval.md`), so it is equal to shortest path in 9 of 9 scenarios and never better or worse. On this network it does not help on any scenario, including the demo.
+
+**ETA accuracy of the retrained model** (`backend/eval-results/aerolink-gbm.json`, simulated held-out seeds 101 and 102, `cv` as the baseline). In flight (n = 12,057): mean absolute error 62.4 s against 119.8 s for `cv`; p90 absolute error 195.3 s against 284.9 s; p10 to p90 coverage 0.73 against the 0.80 target (`cv` 0.47). At departure (n = 260): mean absolute error 139.4 s against 190.3 s for `cv`; p90 absolute error 301.1 s against 427.7 s; coverage 0.74 against the 0.80 target (`cv` 0.40). Both coverage figures fall short of the 0.80 target. **Demo scenario, measured ETA coverage** (`backend/eval-results/eval.json`, AI, 10 flights on `demo_congestion`): p10 to p90 coverage 0.10, mean absolute error 841.4 s, p90 1,160 s.
+
+Demo origin `ev-lal`, destination `ev-water-st` (scenario `demo_congestion`, seed 61, `backend/eval-results/demo-route.json`). Departure window: no window: the AI never recommends the detour (see `eval.md`); `window_s` is null. `win_threshold_s` (60 s) is only the bar a window would have to clear; with no window there is no route advantage to report.
+
+`backend/eval-results/realdata-e5.2.json` (position forecasts on four held-out days of real flights) was produced before the final retrain and was not re-run; it is not quoted here.
+
+## The two views
+
+| View | Who | What |
 |---|---|---|
-| fixed ±60 s arrival windows | timing uncertainty varies | **arrival-time forecaster** with calibrated uncertainty ("arrive 14:20, likely 14:17–14:26"): LightGBM + MAPIE conformal intervals, trained on simulated and real Central Florida flight tracks; Chronos-2 (pretrained, Hugging Face) as the zero-shot comparator |
-| only planned flights count | medical dispatches and upcoming departures aren't planned yet | **demand forecaster** adds traffic that isn't on the map yet |
-| fixed off-route bounds | the right tolerance depends on speed and manoeuvre | **off-route detection** with learned bounds → "recalculating" |
-| traffic is yes/no | arrivals overlap with some probability | **risk-weighted route ranking** and en-route "faster route" suggestions |
+| **Pilot** `/pilot` (paired by QR) | a pilot on a phone or tablet | "Where to?", route options with ETA window and predicted congestion, **Recommended** and **Shortest path** badges, a cost comparison (`T`, `P`, `λ`, `C`) with a plain-text explanation, "Use this route", the live flight, and after landing a result card: predicted against actual arrival, and how long the other route would have taken, clearly labeled as a simulation |
+| **Ops** `/ops` (login) | operations staff, judges | one page: every pairable aircraft with its status, its QR code (show full screen, print label) and a "rotate code" button, plus a small Simulation panel (choose the scenario, **Restart**: every demo aircraft goes back to its home pad) |
 
-**AI predicts; deterministic algorithms build routes.** Routes are always paths in a corridor graph that can't touch no-go airspace. AI changes predicted times and rankings, never the geometry.
+The landing page `/` has the two ways in. A pilot needs no account: scanning an aircraft's QR (`https://<site>/device/<id>?code=<code>`) or typing its code pairs the screen with that aircraft. Ops logs in with one of two fixed users, `Admin` or `Judge`. Both views show the advisory line above, and each asks for a one-time acknowledgement of the AI disclaimer.
 
-**What was measured** (10 simulated scenarios, classical B1 against full AeroLink A5; `backend/eval-results/m5-ablations.md`):
-
-- **ETA accuracy:** mean error at departure 61 s against 104 s; calibrated p10–p90 windows cover the landing 84% of the time (target 80%) against 39% for the fixed ±60 s window.
-- **Routes and outcomes:** the same. On the current network, A5 chooses the same routes as B1 and offers no suggestions in any committed scenario, so trip time, holding, bunching and medical response are identical. The AI improves the predictions, not (yet) the outcomes here; see Known limitations.
-- **Real data:** on four held-out days of real helicopter and light-aircraft tracks, `aerolink-gbm` beats constant velocity and zero-shot Chronos-2 at every horizon (30 s: 225 m against 287 m and 371 m mean error).
-
----
-
-## The network
-
-Two kinds of landing site, from FDOT plans and state aviation data:
-
-| Site type | Examples | Who can fly there |
-|---|---|---|
-| **eVTOL sites** | Water Street (downtown Tampa, modelled site), Parramore (downtown Orlando, modelled site), Orlando Executive, Lakeland Linder, Sebring Regional, SunTrax | passenger aircraft |
-| **Helipads** | 22 hospital and EMS pads, e.g. Tampa General, Lakeland Regional, Orlando Health ORMC, AdventHealth Sebring | medical aircraft |
-
-Water Street and Parramore are **modelled sites**: they are placed for simulation until FDOT names its sites.
-
-- **Corridors:** along I-4, US-27, SR-60, US-98, and US-17/92, with shapes from FDOT's highway GIS.
-- **Airspace rules:** FDOT's plan zones. Class D only with ATC coordination, Class B only on designated clearance routes into downtown Tampa and Orlando, restricted and military airspace never.
-- **No-go airspace:** from FAA open data, including the TPA and MCO controlled airspace, MacDill AFB, and the Avon Park Air Force Range.
-- **Fleet:** 10 simulated aircraft (7 passenger, 3 medical) plus the physical unit.
-
----
-
-## What you can use
-
-| Screen | Who | What |
-|---|---|---|
-| **Pilot screen** `/device/<id>` | the pilot, on a phone or tablet paired by scanning the unit's QR code | car-navigation style, landscape-first and minimal: "Where to?", route cards with predicted time, ETA range, traffic and **Recommended** / **Fastest** badges, Go, "Faster route available", "Off route — recalculating", "Ops noted: ATC clearance obtained", End. No site login |
-| **Web map** `/` | operators and judges | directions for any vehicle type, a traffic layer with a +45 min time slider, live aircraft and planned flights with prediction cones, a classical vs AeroLink toggle, a medical view, AI impact numbers, scenario control. The toggles and scenario control need an operator sign-in. Behind the site's basic auth |
-| **AeroLink Ops dashboard** `/ops` | AeroLink or vertiport operations staff (not FAA ATC), after `/login` | every active flight with its airspace requirement (No ATC / Contact tower / Clearance needed) and an Ops note for clearance or tower contact, all traffic (units, simulated, live ADS-B), predicted congestion, ranked conflicts, what-if routes that Ops can send as advisory reroutes, fleet and system health, alerts. Ops can send an advisory reroute; the pilot may accept or decline it, and no instruction is ever sent to an aircraft |
-
-**The AeroLink unit** is a screenless, portable ESP32-S3 box, one per aircraft, with no connection to the aircraft itself, its vehicle type fixed in hardware and its own GNSS. It talks to the backend over MQTT/TLS. The demo unit is an ESP32-S3 with Wi-Fi (to a phone hotspot) and a GPS module; other hardware for later units (for example a mesh radio instead of LTE or cellular) is still to be discussed; any screen the pilot already has shows the map. The unit is a design (ARCHITECTURE §14); there is no firmware in this repository yet.
-
----
-
-## How it fits together
-
-```mermaid
-flowchart LR
-    UNIT["AeroLink unit<br/>(ESP32, GNSS)"] -- "MQTT/TLS" --> MQ["mosquitto"]
-    SIM["simulator"] -- "MQTT" --> MQ
-    MQ <--> BE["backend (Python)<br/>route engine · AI · API"]
-    ADSB["adsb.lol live API"] --> BE
-    BE --> PG[("postgres")]
-    PILOT["pilot screen<br/>(QR-paired)"] -- "HTTPS + WebSocket" --> CADDY["caddy<br/>web · basemap · /api"] --> BE
-    OPS["AeroLink Ops dashboard · web map"] -- "HTTPS + WebSocket" --> CADDY
-```
-
-| Part | Stack |
-|---|---|
-| Backend (`backend`) | Python: FastAPI + aiomqtt (ingest, device registry, planned flights, suggestions, operator login, health and watchdogs, API) and the calculation layer: Chronos-2 (`chronos-2-small`), LightGBM, MAPIE, OR-Tools, networkx, shapely |
-| Web (`web`) | TypeScript, Vite, MapLibre GL JS, self-hosted Protomaps basemap (PMTiles); web map, pilot screen, AeroLink Ops dashboard |
-| Simulator | Python, closed-loop, deterministic scenarios; replayed live over MQTT |
-| Infrastructure | Mosquitto, PostgreSQL, Caddy, Docker Compose; images built by GitHub Actions and pushed to GHCR |
-
----
+**Demo aircraft** are simulated aircraft parked at landing sites. When a paired pilot selects a route, the in-process simulator flies that aircraft along it through the same simulated traffic. The scripted traffic does not react to it, so the scenario stays repeatable. A second, simulated flight on the other route gives the result card its comparison.
 
 ## Quickstart
 
-Prerequisites: Docker with Compose v2 (Docker Desktop or OrbStack), [uv](https://docs.astral.sh/uv/), Node.js 22 (web tests and development), and [`pmtiles`](https://docs.protomaps.com/pmtiles/cli) for the basemap. For the backend tests also `mosquitto` (the MQTT tests skip without it), and on macOS `libomp` for LightGBM.
+Prerequisites: Docker with Compose v2 (Docker Desktop or OrbStack), [uv](https://docs.astral.sh/uv/), [`pmtiles`](https://docs.protomaps.com/pmtiles/cli) for the basemap, and Node.js 22 for the web tests.
 
 ```bash
-scripts/dev-setup.sh              # .env, MQTT CA and accounts, web-map login (the password is shown once)
+scripts/dev-setup.sh              # .env; asks for the Admin and Judge passwords (hidden), stores only their hashes
 scripts/basemap.sh                # Florida basemap into basemap/ (about 475 MB, once)
-docker compose up -d --build      # caddy, backend, mosquitto, postgres, sim (10 simulated aircraft)
+docker compose up -d --build      # backend (API + simulator) and caddy (web app, TLS)
 ```
 
-`scripts/dev-setup.sh` fills only empty values in `.env` and never prints existing ones; open https://localhost (accept the local certificate) and sign in to the web map with the user `admin` and the password it printed.
+`scripts/dev-setup.sh` generates `PAIRING_SECRET`, asks for each Ops password twice with hidden input, hashes it with the backend's own `scrypt` command and writes **only the hash** to `.env`. It never prints `.env` and never stores a password. Open https://localhost (accept the local certificate), choose **Ops**, and log in as `Admin` or `Judge`. `/ops` shows the QR codes.
 
-**An operator for AeroLink Ops** (asks for the password twice):
+The compose stack runs the simulator inside the backend (scenario `SIM_SCENARIO`, default `demo_congestion`, at `SIM_SPEED`). `.env.example` documents every variable. To run on a real phone you need HTTPS for the camera: `scripts/phone-https.sh` (Tailscale) and [docs/DEPLOY.md](docs/DEPLOY.md).
+
+## Demo
 
 ```bash
-docker compose exec backend python -m aerolink.service.operators add alice --name "Alice"
+scripts/demo.sh                   # start the stack, restart the demo scenario, print the URLs, route and timing
+scripts/demo.sh --speed 30        # a faster simulator (default: about 18, from the demo flight's length)
+scripts/demo.sh --down            # stop it
+scripts/demo.sh --check           # full end-to-end check (two browsers, steps 0 to 8, screenshots)
 ```
 
-Then sign in at https://localhost/login and use `/ops`.
+The demo shows the honest outcome: the pilot pairs, requests the destination, sees the options and the cost terms with "AI agrees with shortest path", flies, and gets a result card that compares the flight with the next-best route (labeled simulated). `demo.sh` picks a simulator speed so that the flight lands in about 2.5 minutes (`--speed` overrides it), reads the demo origin, destination, aircraft and departure window from `backend/eval-results/demo-route.json`, asks for the Judge password at the terminal when it needs to restart the scenario, and never stores it. `--check` takes it from `E2E_OPS_PASSWORD` or asks. `scripts/e2e.sh` is the faster smoke test of the real stack (API, WebSockets, pairing, restart). The script for presenting is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
-**A unit and a pilot screen:**
+## Physical unit
+
+One physical unit (an ESP32 with a GNSS receiver) can be registered as a pairable aircraft. Its firmware is not in this repository. Provision it on the running stack (the pairing code and the device token are printed **once**, only their hashes are stored):
 
 ```bash
-mosquitto/add-device.sh dev-001                    # MQTT login; prints dev-001:<password>
-docker compose kill -s SIGHUP mosquitto            # the broker re-reads its passwords
-docker compose exec backend python -m aerolink.service.devices add dev-001 passenger --callsign N123AL --demo
+docker compose exec backend python -m aerolink.service.devices provision unit-01 --callsign N123AL
+docker compose cp backend:/app/labels ./labels    # the QR label (SVG and PNG), ignored by git
 ```
 
-The last command prints a pairing link (`https://<AEROLINK_SITE>/device/dev-001?code=…`) and writes the QR label inside the container (`docker compose cp backend:/app/labels ./labels` copies it out). Open the link, or scan the QR code, on the pilot's phone.
+The pairing code and QR work like a demo aircraft's. The firmware sends its position with the device token:
 
-**A test unit** (stands in for the hardware; flies a route at 1 Hz, with health heartbeats):
-
-```bash
-cd backend && uv run python ../scripts/fake_unit.py --id dev-001 --password '<the MQTT password>' --route ev-sef,ev-orl
+```text
+POST https://<site>/api/telemetry
+Authorization: Bearer <device token>
+Content-Type: application/json
 ```
 
-`--help` lists the faults it can provoke (`--no-fix`, `--weak-signal`, `--silent-after`, `--gap`, `--toggle-after`).
-
-**A real phone** needs HTTPS. With Tailscale: `scripts/dev-setup.sh --domain :80`, set `AEROLINK_SITE=https://<your tailnet host>` in `.env`, `docker compose up -d`, then `scripts/phone-https.sh start` (it changes the machine's `tailscale serve` configuration; `stop` resets it). Re-provision the unit afterwards so the QR code carries the new site.
-
-Clear test alerts before a demo: `docker compose exec backend python -m aerolink.service.events purge --before <ISO time> --dry-run` (drop `--dry-run` to delete).
-
-### Backend on the host
-
-Compose is the supported way to run everything. To run the backend or the evaluations on the host: `cd backend && uv sync`, and set `OMP_NUM_THREADS=1` (torch and LightGBM each bring an OpenMP runtime and clash on macOS).
-
----
+The body is one telemetry record or an array of 1 to 100; see [contracts/README.md](contracts/README.md#the-physical-units-telemetry-request) for the fields and the responses. `python -m aerolink.sim.post` replays a scenario over the same endpoint as a stand-in.
 
 ## Tests
 
 ```bash
-cd backend && uv run pytest                      # backend (MQTT tests need mosquitto)
-cd backend && uv run ruff check && uv run ruff format --check && uv run ty check
-cd web && npm ci && npm test                     # type-check, build, Playwright against mocked APIs (needs `npx playwright install chromium`)
-scripts/e2e.sh                                   # end to end on the real stack; restarts docker compose; see the header of the script
+cd backend && uv sync && uv run ruff check && uv run ruff format --check && uv run ty check && uv run pytest
+cd web && npm ci && npm run typecheck && npm run build && npm test && npx playwright install chromium && npm run test:e2e
+scripts/e2e.sh                    # the real stack through Caddy with a throwaway Judge login
+scripts/demo.sh --check           # the full demo (see above)
 ```
 
-`scripts/e2e.sh` writes a PASS/FAIL table to `.work/e2e-results/<run>/RESULTS.md`. `scripts/broker-check.sh` checks the broker's ACLs (anonymous refused, one unit cannot touch another's topics).
-
-## Results
-
-| Where | What |
-|---|---|
-| `backend/eval-results/` | committed results of every evaluation, with the commands that reproduce them: see [backend/eval-results/README.md](backend/eval-results/README.md) |
-| `backend/eval-results/m5-ablations.md` | the B0 / B1 / A1–A5 table, also in ARCHITECTURE §9.3 |
-| `eval-results/` | the original M4 snapshot (see its README) |
-
-Re-run the ablations: `cd backend && HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 uv run python -m aerolink.eval.ablations --update-docs`.
-
-## Route summary (LLM)
-
-Route cards carry a two-sentence summary. Without configuration it is a template sentence. To use an LLM, set in `.env` an **OpenAI-compatible** endpoint, for example a self-hosted Ollama server:
-
-```text
-LLM_BASE_URL=https://<your server>/v1
-LLM_MODEL=<model id the server offers>
-LLM_API_KEY=<key>
-LLM_REASONING_EFFORT=none        # blank for providers that reject the parameter
-```
-
-The backend calls it only when both `LLM_BASE_URL` and `LLM_MODEL` are set. Every number in the answer is checked against the route data; a mismatch, an error or a timeout falls back to the template, and the options are never delayed (the LLM text follows as a revision). `uv run python -m aerolink.summary.evaluate --template-only` checks the plumbing without a model.
-
-## Known limitations
-
-- **No outcome gain on this network.** B1 and A5 choose the same routes and no suggestion fires in any committed scenario; only the ETA predictions improve. More sites and corridor alternatives are needed (PLAN post-MVP).
-- **Departure windows are slightly under-covered:** p10–p90 coverage at departure is 0.748 on held-out flights against the 80% target, from a small calibration set (207 rows).
-- **Predicted waits can be counted twice** (about 5 s per flight on average); reported, not changed.
-- **Live ADS-B** uses adsb.lol's public API (500 requests per 24 h), so it is polled every 30 s while someone is watching and every 5 min otherwise; it is drawn on the AeroLink Ops dashboard and, as quiet grey markers, on the web map.
-- **Simulator:** one stress-test setup shows a 0.24 m vertical separation shortfall from probe latency; the committed scenarios have none. Demand data is synthetic and labelled so.
-- **Telemetry retention** (`TELEMETRY_RETENTION_DAYS`) is not enforced yet.
-- **Not built yet:** the unit's firmware and hardware (M7 to M9), cloud deployment, backups.
-
-Details and the rest of the backlog: [docs/PLAN.md](docs/PLAN.md#post-mvp-backlog).
-
----
+`npm run test:e2e` runs the web app against mocked APIs. The same commands run in CI (`.github/workflows/ci.yml`), which also checks that the evaluation harness still produces both configs for every committed scenario.
 
 ## Repository layout
 
 ```text
 aerolink/
-├── README.md
-├── docs/{ARCHITECTURE,PLAN,HACKATHON}.md
-├── compose.yaml  compose.override.example.yaml
-├── .env.example
-├── caddy/                                  # Caddyfile (access rules) and image
-├── mosquitto/                              # config, ACLs, CA and device-login scripts
-├── scripts/                                # dev-setup, basemap, phone-https, broker-check, fake_unit, e2e
-├── airspace/
-│   ├── network.yaml                        # landing sites (evtol/helipad), waypoints, connections
-│   ├── sites-evtol.geojson  sites-helipads.geojson  sites-review.csv
-│   ├── fdot-highways.geojson               # FDOT highway centerlines (focus region)
-│   ├── central-fl-v1.geojson               # built network (generated)
-│   ├── build-report.txt                    # dropped edges, bands, routes per pair
-│   ├── constraints-fl.geojson              # FAA no-go volumes, all of Florida (snapshot)
-│   └── source/                             # raw FAA and FDOT downloads (gitignored)
-├── basemap/                                # Florida PMTiles, fonts, sprites (gitignored, scripts/basemap.sh)
-├── contracts/{schemas,examples}/           # message contracts v4.0 and v4.1
-├── backend/                                # Python
+├── README.md  LICENSE  .env.example
+├── compose.yaml  compose.override.example.yaml     # backend + caddy
+├── caddy/                                          # Caddyfile and image (serves the built web app)
+├── docs/                                           # ARCHITECTURE, PLAN, HACKATHON, DEPLOY, IMAGES, REAL-WORLD
+├── contracts/{schemas,examples}/                   # message contracts v5
+├── airspace/                                       # the corridor network: sources, build config, central-fl-v1.geojson
+├── basemap/                                        # Florida PMTiles, fonts, sprites (gitignored; scripts/basemap.sh)
+├── scripts/                                        # dev-setup, basemap, phone-https, e2e, demo
+├── backend/
 │   ├── src/aerolink/
-│   │   ├── service/                        # MQTT ingest, API, pilot and ops endpoints, auth, health, watchdogs, events
-│   │   ├── adsb_live/                      # live ADS-B client
-│   │   ├── airspace/  forecast/  demand/  offroute/  routing/  navigation/  traffic.py  network.py
-│   │   ├── summary/  sim/  realdata/  eval/
-│   ├── migrations/  scenarios/  models/  eval-results/  tests/
-│   └── data/                               # synthetic demand, adsb.lol segments (ODbL; raw data never stored)
-├── web/                                    # Vite + TS + MapLibre: web map, pilot screen, AeroLink Ops dashboard (static, served by Caddy)
-├── eval-results/                           # original M4 snapshot
-└── labels/                                 # QR labels from provisioning (gitignored; contain pairing codes)
+│   │   ├── service/                                # FastAPI app, ingest, SQLite store, QR pairing, Ops login, sockets
+│   │   ├── forecast/  routing/  eval/              # the model, the route engine, the evaluation harness
+│   │   ├── sim/                                    # deterministic simulator
+│   │   ├── realdata/  airspace/                    # offline: training data, network build
+│   │   └── network.py  traffic.py  vehicle.py  contracts.py
+│   ├── scenarios/  models/  eval-results/  migrations/  tests/
+│   └── data/adsblol/                               # cleaned real-flight segments (ODbL)
+└── web/                                            # React + TypeScript + MapLibre: landing, Ops, Pilot
 ```
 
-**Hardware and firmware: not in this repo yet (M7/M8).** The unit's firmware (`firmware/`) and hardware design (`hardware/`) are described in ARCHITECTURE §14 and PLAN M7 to M9 and are not in this repository yet.
+## Known limitations
 
----
-
-## Built on existing work
-
-Existing tools are reused wherever they fit; custom code covers only the route engine, the corridor network, the simulator, off-route detection, and the flight-data parser. See the decisions table in [ARCHITECTURE §17](docs/ARCHITECTURE.md#17-decisions) for what was adopted and what was reviewed and not used.
+- **No route advantage was shown.** The AI equals shortest path in all nine scenarios, including `demo_congestion` with its labeled slowdown: on this network a detour never paid off, so the AI never recommended one. What it improves is arrival-time prediction (ETA error against the `cv` baseline). The scenario, route and checks stay in place for a network with real alternatives.
+- **Everything is simulated.** Traffic, slowdowns, demand and the demo flights are synthetic and labeled. Real helicopter and light-aircraft tracks (adsb.lol) are used offline for training and validation only.
+- **Demo flights are one-way.** The scripted traffic never reacts to a demo aircraft, so a demo flight can come closer to scripted aircraft than the simulator's pilots would allow; the demo route and window are chosen from a scan for such cases.
+- **Single instance.** One backend process with an in-process simulator and one SQLite file. Ops login sessions are in memory, so a backend restart signs Ops out (paired pilot screens are stored in SQLite).
+- **Not built (post-MVP):** load and soak testing, extra security headers, dependency audits, coverage floors, fuzzing and container resource tuning (the scope freeze in [PLAN §9](docs/PLAN.md#9-decisions-and-scope-changes-2026-11-30)); ARM images; a flight-grade safety case ([docs/REAL-WORLD.md](docs/REAL-WORLD.md)).
+- **Removed on purpose** and available through the `pre-simplify` git tag: MQTT and the mosquitto broker, live ADS-B, PostgreSQL, the Chronos comparison model, demand forecasting, learned off-route detection, the LLM route summary, en-route reroutes, clearance notes, medical flights and the old web app.
 
 ## Data and attribution
 
-- **Flight tracks:** contains data from [adsb.lol](https://www.adsb.lol/docs/open-data/historical/), licensed under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Raw data is not redistributed; live aircraft on the AeroLink Ops dashboard also come from adsb.lol.
+- **Flight tracks:** contains data from [adsb.lol](https://www.adsb.lol/docs/open-data/historical/), licensed under the [Open Database License 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Used offline for training and validation; raw data is not redistributed.
 - **Airspace:** [FAA Aeronautical Data Delivery Service](https://adds-faa.opendata.arcgis.com/) open data.
 - **Highways:** Florida Department of Transportation GIS data.
-- **Pretrained model:** [Amazon Chronos-2](https://huggingface.co/amazon/chronos-2) (Apache-2.0).
 - **Basemap:** [Protomaps](https://protomaps.com), © OpenStreetMap contributors.
 
 ## Path to real-world use
 
-AeroLink is a simulation and real-data replay prototype today, not certified and not for flight. It stays advisory: the pilot in command decides and real ATC talks to pilots by voice. A possible path, each step subject to partners and approvals, is set out in [docs/REAL-WORLD.md](docs/REAL-WORLD.md):
-
-- **Phase 0, demo (now):** labelled simulation and replay.
-- **Phase 1, supervised field trial:** with a partner operator and vertiport, ground or shadow mode only.
-- **Phase 2, advisory use in real flights:** under an operator's program.
-- **Phase 3, scaled operations.**
+AeroLink is a simulation prototype today, not certified and not for flight. A possible path, each step subject to partners and approvals, is set out in [docs/REAL-WORLD.md](docs/REAL-WORLD.md).
 
 ## License
 
@@ -254,8 +162,6 @@ AeroLink is a simulation and real-data replay prototype today, not certified and
 - **Data derived from adsb.lol:** ODbL 1.0 (see [backend/data/adsblol/README.md](backend/data/adsblol/README.md)).
 - **Map data:** © OpenStreetMap contributors.
 
----
-
 ## Built for
 
-*Cleared for Takeoff: AI for Florida's Skies.* AeroLink targets all three theme pillars: **safer**, **more efficient**, and **more accessible**. See [docs/HACKATHON.md](docs/HACKATHON.md).
+*Cleared for Takeoff: AI for Florida's Skies.* See [docs/HACKATHON.md](docs/HACKATHON.md).

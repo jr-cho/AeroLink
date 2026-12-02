@@ -23,8 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 NOMINAL = ROOT / "scenarios" / "nominal_day.yaml"
 # Regenerated at E1 (hand-off fixes: one reachability rule, destinations a full battery can reach, parked aircraft
 # charge, departure events carry request/prediction fields). Not the pre-stand behaviour byte for byte any more;
-# it still pins "no stands" against the current simulator.
-PRE_STANDS_GOLDEN = "19c62bfc903ffe61b3c243f8a78fddefd75a31fc0bda8c0317bd3ce05ec5eb07"  # noqa: E501
+# it still pins "no stands" against the current simulator. Regenerated in EPIC-03 (one aircraft type, flat telemetry,
+# idle demo aircraft; 380900bf... without them).
+PRE_STANDS_GOLDEN = "f96dbf556520e290d13d7d9f032963f990f92ed09fd9f0bae4b8fad200bcad67"  # noqa: E501
 
 
 def stands(ctl: Controller, **counts: int) -> Controller:
@@ -86,7 +87,7 @@ def test_default_stand_counts(line_network: Network):
 
 # ------------------------------------------------------------------ clear-off
 def test_clears_to_stand_after_pad_clear_time(line_network: Network):
-    ctl = stands(make_controller(line_network, {"p1": ("passenger", "a")}), b=1)
+    ctl = stands(make_controller(line_network, {"p1": "a"}), b=1)
     chk, check = checker(ctl)
     assert ctl.request_trip("p1", "b")
     run_until(ctl, lambda c: bool(events(c, evlib.ARRIVAL)), check=check)
@@ -102,7 +103,7 @@ def test_clears_to_stand_after_pad_clear_time(line_network: Network):
 
 
 def test_stays_on_pad_while_stands_full_then_moves(line_network: Network):
-    ctl = stands(make_controller(line_network, {"p1": ("passenger", "a")}), b=1)
+    ctl = stands(make_controller(line_network, {"p1": "a"}), b=1)
     ctl.world.pads["b"].stand_occupants.append("ghost")
     assert ctl.request_trip("p1", "b")
     run_until(ctl, lambda c: bool(events(c, evlib.ARRIVAL)))
@@ -115,7 +116,7 @@ def test_stays_on_pad_while_stands_full_then_moves(line_network: Network):
 
 
 def test_no_stands_keeps_pad(line_network: Network):
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")})  # stands 0
+    ctl = make_controller(line_network, {"p1": "a"})  # stands 0
     assert ctl.request_trip("p1", "b")
     run_until(ctl, lambda c: c.world.aircraft["p1"].status == "parked")
     steps(ctl, 100)
@@ -127,7 +128,7 @@ def test_second_arrival_lands_once_first_is_on_stand(line_network: Network, n_st
     """b has one pad. Without a stand p1 blocks it and p2 diverts to c; with a
     stand p1 clears off and p2 lands at b."""
     ctl = stands(
-        make_controller(line_network, {"p1": ("passenger", "a"), "p2": ("passenger", "c")}, max_hold_s=120),
+        make_controller(line_network, {"p1": "a", "p2": "c"}, max_hold_s=120),
         b=n_stands,
     )
     chk, check = checker(ctl)
@@ -142,7 +143,7 @@ def test_second_arrival_lands_once_first_is_on_stand(line_network: Network, n_st
 
 # ------------------------------------------------------------------ departures
 def _on_stand_at_a(line_network: Network) -> Controller:
-    ctl = stands(make_controller(line_network, {"p1": ("passenger", "a")}), a=1)
+    ctl = stands(make_controller(line_network, {"p1": "a"}), a=1)
     pad = ctl.world.pads["a"]
     padlib.move_to_stand(pad, "p1")
     ctl.world.aircraft["p1"].on_stand = True
@@ -177,22 +178,6 @@ def test_departure_yields_to_queued_arrival(line_network: Network):
     ctl.world.pads["a"].queue.clear()
     assert ctl.request_trip("p1", "b")
     assert events(ctl, evlib.DEPARTURE_RELEASED)
-
-
-def test_medical_return_waits_on_stand(line_network: Network):
-    ctl = stands(make_controller(line_network, {"m1": ("medical", "h2")}), h2=1)
-    ctl.world.aircraft["m1"].home_node = "h"
-    pad = ctl.world.pads["h2"]
-    padlib.move_to_stand(pad, "m1")
-    ctl.world.aircraft["m1"].on_stand = True
-    padlib.occupy(pad, "ghost")
-    steps(ctl, 50)
-    assert ctl.world.aircraft["m1"].status == "parked"
-    assert len(events(ctl, evlib.DEPARTURE_WAIT)) == 1
-    assert events(ctl, evlib.ROUTE_UNAVAILABLE) == []
-    padlib.release(pad, "ghost")
-    ctl.step()
-    assert ctl.world.aircraft["m1"].status == "climbing"
 
 
 # ------------------------------------------------------------------ full runs

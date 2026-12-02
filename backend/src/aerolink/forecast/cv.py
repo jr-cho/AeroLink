@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import math
 
-from aerolink.contracts import VehicleType
 from aerolink.forecast.interface import EtaPrediction, Forecaster, NodeEta, PositionPrediction
 from aerolink.network import Network
-from aerolink.vehicle import vehicle_cfg
+from aerolink.vehicle import VEHICLE
 
 _POSITION_HORIZONS = [30, 60, 120, 300]
 _POSITION_SPREAD_M = {30: 20.0, 60: 60.0, 120: 150.0, 300: 400.0}
@@ -42,7 +41,6 @@ class CVForecaster(Forecaster):
         self,
         track: list[tuple[float, float, float]],
         t_s: float,
-        vehicle_type: VehicleType,
         horizons_s: list[int] | None = None,
     ) -> list[PositionPrediction]:
         if horizons_s is None:
@@ -73,11 +71,10 @@ class CVForecaster(Forecaster):
         self,
         path: list[str],
         origin_t_s: float,
-        vehicle_type: VehicleType,
         track: list[tuple[float, float, float]] | None = None,
         current_speed_mps: float | None = None,
     ) -> EtaPrediction:
-        speed = vehicle_cfg(vehicle_type).cruise_speed_mps
+        speed = VEHICLE.cruise_speed_mps
         if current_speed_mps is not None and current_speed_mps > 1.0:
             # blend observed speed with nominal cruise speed to avoid idle speeds
             speed = 0.5 * (speed + current_speed_mps)

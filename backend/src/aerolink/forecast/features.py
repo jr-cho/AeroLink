@@ -13,22 +13,27 @@ east/north residuals that depend on the heading.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from aerolink.contracts import VehicleType
+from aerolink.vehicle import VEHICLE
+
+if TYPE_CHECKING:
+    from aerolink.network import Network
 
 EARTH_R_M = 6_371_008.8
 POSITION_HORIZONS_S = [30, 60, 120, 300]
 HISTORY_S = 60  # seconds of 1 Hz history a position sample carries
 
-# Vehicle classes as a number for LightGBM. Real data: A1 light, A7 rotorcraft.
-VEHICLE_CODE = {"light": 0.0, "rotor": 1.0, "passenger": 2.0, "medical": 3.0}
+# ADS-B emitter category -> label kept on real-data samples (realdata/samples.py). Not a model feature:
+# the models do not use the aircraft class (PLAN-Simplify D7).
 CATEGORY_TO_VEHICLE = {"A1": "light", "A7": "rotor"}
 
 POSITION_FEATURES = [
     "horizon_s",
-    "vehicle",
     "hour",
     "speed_mps",
     "speed_mean_30",
@@ -134,7 +139,6 @@ def from_track_frame(along: float, cross: float, course_deg: float) -> tuple[flo
 def position_row(
     history: np.ndarray,
     horizon_s: int,
-    vehicle: str | None,
     hour: float | None,
     graph: dict[str, float] | None = None,
 ) -> list[float]:
@@ -143,7 +147,6 @@ def position_row(
     g = graph or {}
     values = {
         "horizon_s": float(horizon_s),
-        "vehicle": VEHICLE_CODE.get(vehicle or "", math.nan),
         "hour": math.nan if hour is None else float(hour),
         **k,
         "dist_next_node_m": g.get("dist_next_node_m", math.nan),
@@ -169,7 +172,6 @@ def position_targets(history: np.ndarray, future: np.ndarray, horizon_s: int) ->
 # --- ETA head -----------------------------------------------------------------------------
 
 ETA_FEATURES = [
-    "vehicle",
     "hour",
     "remaining_m",
     "cv_remaining_s",
@@ -179,11 +181,192 @@ ETA_FEATURES = [
     "merges_left",
     "from_rest",  # 1 = a departure query (no observed speed yet), 0 = an in-flight one
     "traffic_ahead",
+    # Observed corridor speed (EPIC-08 P2.2): how much slower than nominal the aircraft seen recently on the path's
+    # edges are flying. NaN when no observation is given or none covers the path.
+    "obs_extra_frac",  # extra time implied by the observed slow edges, as a share of the CV time
+    "obs_min_ratio",  # slowest observed edge: mean ground speed / nominal cruise speed
+    "obs_edges",  # number of the path's edges with an observation
 ]
 
 
+# --- observed traffic state (EPIC-08 P2.2) -------------------------------------------------------
+
+OBS_WINDOW_S = 300.0  # how far back observations look
+OBS_SAMPLE_EVERY_S = 5.0  # telemetry is thinned to one record per aircraft per this many seconds
+OBS_MIN_SAMPLES = 3  # an edge needs this many samples in the window to count as observed
+OBS_SNAP_M = 400.0  # a fix further than this from an edge's centreline is not on that edge
+OBS_END_MARGIN_M = 2_000.0  # fixes this close to an edge's end nodes are skipped (take-off, approach, holds)
+OBS_ALT_SLACK_M = 30.0  # a fix must be at the edge's cruise band (floor - slack) or above
+
+
+@dataclass(frozen=True)
+class TrafficObservation:
+    """What other aircraft were recently seen doing on each corridor edge: the one input of the traffic-state feature.
+
+    Built only from telemetry (time, position, altitude, ground speed) up to ``t_s``; nothing in it comes from the
+    scenario, the plans or the future. ``edge_ratio`` maps an edge id to the mean observed ground speed divided by the
+    nominal cruise speed over the last ``window_s`` seconds, ``edge_samples`` to the number of samples behind it. Only
+    edges with at least ``OBS_MIN_SAMPLES`` samples appear.
+    """
+
+    t_s: float
+    window_s: float = OBS_WINDOW_S
+    edge_ratio: dict[str, float] = field(default_factory=dict)
+    edge_samples: dict[str, int] = field(default_factory=dict)
+
+    def path_features(
+        self, network: Network, path: list[str], first_edge_m: float | None = None
+    ) -> tuple[float, float, int]:
+        """(extra seconds implied by the slow edges, slowest observed ratio, observed edge count) for ``path``.
+
+        Extra seconds = sum over observed edges of length / nominal speed * (1 / ratio - 1), only where ratio < 1.
+        ``first_edge_m`` (an in-flight query) is how much of the path's first edge is still ahead; the part already
+        flown does not count.
+        ``nan`` for the extra seconds and the ratio when no edge of the path is observed.
+        """
+        cruise = VEHICLE.cruise_speed_mps
+        extra = 0.0
+        slowest = math.inf
+        n = 0
+        for i, (a, b) in enumerate(zip(path, path[1:], strict=False)):
+            edge = network.edge_between(a, b)
+            ratio = self.edge_ratio.get(edge.edge_id)
+            if ratio is None:
+                continue
+            n += 1
+            slowest = min(slowest, ratio)
+            if ratio < 1.0:
+                length = edge.length_m if i > 0 or first_edge_m is None else min(first_edge_m, edge.length_m)
+                extra += length / cruise * (1.0 / max(ratio, 0.1) - 1.0)
+        if n == 0:
+            return math.nan, math.nan, 0
+        return extra, slowest, n
+
+
+class TrafficObserver:
+    """Collects telemetry and answers ``observe(t_s)``: the ``TrafficObservation`` as of ``t_s``.
+
+    The same class serves training (replaying a simulated run's telemetry) and serving (the harness and the live
+    service), so the feature cannot drift between them. Only records with time <= ``t_s`` are used.
+    """
+
+    def __init__(self, network: Network, window_s: float = OBS_WINDOW_S, sample_every_s: float = OBS_SAMPLE_EVERY_S):
+        self.network = network
+        self.window_s = window_s
+        self.sample_every_s = sample_every_s
+        edges = {e.edge_id: e for e in network.edges.values()}
+        self._ids = sorted(edges)
+        lats = [lat for e in edges.values() for _, lat in e.geometry]
+        lons = [lon for e in edges.values() for lon, _ in e.geometry]
+        self._lat0, self._lon0 = float(np.mean(lats)), float(np.mean(lons))
+        a_pts: list[tuple[float, float]] = []
+        b_pts: list[tuple[float, float]] = []
+        seg_edge: list[int] = []
+        for k, eid in enumerate(self._ids):
+            xy = [self._xy(lat, lon) for lon, lat in edges[eid].geometry]
+            for p, q in zip(xy, xy[1:], strict=False):
+                a_pts.append(p)
+                b_pts.append(q)
+                seg_edge.append(k)
+        self._a, self._b = np.array(a_pts), np.array(b_pts)
+        self._seg_edge = np.array(seg_edge)
+        self._floor_m = np.array([edges[i].band_floor_ft * 0.3048 for i in self._ids])
+        self._end_a = np.array([self._node_xy(edges[i].source) for i in self._ids])
+        self._end_b = np.array([self._node_xy(edges[i].target) for i in self._ids])
+        self._pending: list[tuple[float, float, float, float, float]] = []  # t, x, y, alt, speed
+        self._last_kept: dict[str, float] = {}
+        self._t = np.zeros(0)
+        self._e = np.zeros(0, dtype=int)
+        self._v = np.zeros(0)
+
+    def _xy(self, lat: float, lon: float) -> tuple[float, float]:
+        k = math.cos(math.radians(self._lat0))
+        return (
+            math.radians(lon - self._lon0) * EARTH_R_M * k,
+            math.radians(lat - self._lat0) * EARTH_R_M,
+        )
+
+    def _node_xy(self, node: str) -> tuple[float, float]:
+        n = self.network.nodes[node]
+        return self._xy(n["lat"], n["lon"])
+
+    def add(self, t_s: float, aircraft_id: str, lat: float, lon: float, alt_m: float, ground_speed_mps: float) -> None:
+        """Record one telemetry fix (thinned to one per aircraft per ``sample_every_s``)."""
+        last = self._last_kept.get(aircraft_id)
+        if last is not None and 0.0 <= t_s - last < self.sample_every_s:
+            return
+        self._last_kept[aircraft_id] = t_s
+        x, y = self._xy(lat, lon)
+        self._pending.append((t_s, x, y, alt_m, ground_speed_mps))
+
+    def _flush(self) -> None:
+        if not self._pending:
+            return
+        t, x, y, alt, v = (np.array(c) for c in zip(*self._pending, strict=True))
+        self._pending = []
+        p = np.stack([x, y], axis=1)
+        ab = self._b - self._a
+        ap = p[:, None, :] - self._a[None, :, :]
+        u = np.clip((ap * ab[None]).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-9)[None], 0.0, 1.0)
+        d = np.linalg.norm(ap - u[..., None] * ab[None], axis=-1)
+        best = d.argmin(axis=1)
+        dist = d[np.arange(len(p)), best]
+        edge = self._seg_edge[best]
+        near_a = np.linalg.norm(p - self._end_a[edge], axis=1)
+        near_b = np.linalg.norm(p - self._end_b[edge], axis=1)
+        ok = (
+            (dist <= OBS_SNAP_M)
+            & (alt >= self._floor_m[edge] - OBS_ALT_SLACK_M)
+            & (near_a >= OBS_END_MARGIN_M)
+            & (near_b >= OBS_END_MARGIN_M)
+        )
+        if not ok.any():
+            return
+        t, edge, v = t[ok], edge[ok], v[ok]
+        order = np.argsort(t, kind="stable")
+        self._t = np.concatenate([self._t, t[order]])
+        self._e = np.concatenate([self._e, edge[order]])
+        self._v = np.concatenate([self._v, v[order]])
+        if len(self._t) > 1 and np.any(np.diff(self._t) < 0):
+            o = np.argsort(self._t, kind="stable")
+            self._t, self._e, self._v = self._t[o], self._e[o], self._v[o]
+
+    def observe(self, t_s: float) -> TrafficObservation:
+        self._flush()
+        lo = int(np.searchsorted(self._t, t_s - self.window_s, side="right"))
+        hi = int(np.searchsorted(self._t, t_s, side="right"))
+        e, v = self._e[lo:hi], self._v[lo:hi]
+        n = np.bincount(e, minlength=len(self._ids))
+        total = np.bincount(e, weights=v, minlength=len(self._ids))
+        cruise = VEHICLE.cruise_speed_mps
+        ratio: dict[str, float] = {}
+        samples: dict[str, int] = {}
+        for k in np.flatnonzero(n >= OBS_MIN_SAMPLES):
+            ratio[self._ids[k]] = float(total[k] / n[k] / cruise)
+            samples[self._ids[k]] = int(n[k])
+        return TrafficObservation(t_s=float(t_s), window_s=self.window_s, edge_ratio=ratio, edge_samples=samples)
+
+
+def build_observation(
+    network: Network,
+    tracks: Mapping[str, Sequence[tuple[float, float, float, float, float]]],
+    now_s: float,
+    window_s: float = OBS_WINDOW_S,
+) -> TrafficObservation:
+    """The one public builder of ``TrafficObservation`` (the harness and the live service both call it).
+
+    ``tracks`` maps an aircraft id to its recent time-ordered fixes ``(t_s, lat, lon, alt_m, ground_speed_mps)``;
+    fixes later than ``now_s`` are ignored, so no future data can leak in. Only the last ``window_s`` seconds count.
+    """
+    observer = TrafficObserver(network, window_s=window_s)
+    for aircraft_id, fixes in tracks.items():
+        for t_s, lat, lon, alt_m, ground_speed_mps in fixes:
+            if now_s - window_s <= t_s <= now_s:
+                observer.add(t_s, aircraft_id, lat, lon, alt_m, ground_speed_mps)
+    return observer.observe(now_s)
+
+
 def eta_row(
-    vehicle: VehicleType,
     hour: float | None,
     remaining_m: float,
     cv_remaining_s: float,
@@ -193,9 +376,11 @@ def eta_row(
     merges_left: int,
     traffic_ahead: float,
     from_rest: bool = False,
+    obs: tuple[float, float, int] | None = None,
 ) -> list[float]:
+    """``obs`` = ``TrafficObservation.path_features`` for the path (None: no observation given)."""
+    extra_s, slowest, n_edges = obs if obs is not None else (math.nan, math.nan, math.nan)
     values = {
-        "vehicle": VEHICLE_CODE.get(vehicle, math.nan),
         "hour": math.nan if hour is None else float(hour),
         "remaining_m": remaining_m,
         "cv_remaining_s": cv_remaining_s,
@@ -205,6 +390,9 @@ def eta_row(
         "merges_left": float(merges_left),
         "from_rest": 1.0 if from_rest else 0.0,
         "traffic_ahead": traffic_ahead,
+        "obs_extra_frac": extra_s / max(1.0, cv_remaining_s),
+        "obs_min_ratio": slowest,
+        "obs_edges": float(n_edges),
     }
     return [values[f] for f in ETA_FEATURES]
 
@@ -219,10 +407,10 @@ def cv_speed(cruise_mps: float, current_speed_mps: float | None) -> float:
 def eta_query_row(
     network,
     path: list[str],
-    vehicle: VehicleType,
     hour: float | None,
     traffic_ahead: float,
     current_speed_mps: float | None = None,
+    observed: TrafficObservation | None = None,
 ) -> tuple[list[float], float]:
     """The ETA feature row for a whole-path query, and the speed the CV time assumes.
 
@@ -231,15 +419,12 @@ def eta_query_row(
     departure query: cruise speed is assumed and ``from_rest`` is set, because the real
     flight then also pays for accelerating from rest, climb-out, speed caps and metering.
     """
-    from aerolink.vehicle import vehicle_cfg
-
-    cruise = vehicle_cfg(vehicle).cruise_speed_mps
+    cruise = VEHICLE.cruise_speed_mps
     moving = current_speed_mps is not None and current_speed_mps > 1.0
     speed = cv_speed(cruise, current_speed_mps)
     total_m = network.route_length_m(path)
     merges = sum(network.graph.degree(n) >= 3 for n in path[1:-1])
     row = eta_row(
-        vehicle,
         hour,
         total_m,
         total_m / max(1.0, speed),
@@ -249,5 +434,6 @@ def eta_query_row(
         merges,
         traffic_ahead,
         from_rest=not moving,
+        obs=observed.path_features(network, path) if observed is not None else None,
     )
     return row, speed

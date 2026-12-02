@@ -2,8 +2,8 @@
 
 Interface:
     net = Network.from_geojson(Path("airspace/central-fl-v1.geojson"))
-    net.nodes_for("passenger")         # node ids that serve passenger
-    net.shortest_paths(source, dest, vehicle_type, k=3)
+    net.destinations()                 # node ids an aircraft can be sent to
+    net.shortest_paths(source, dest, k=3)
 
 The network keeps the committed geometry from `build_network.py`: nodes, corridor
 edges, and connectors.  It also carries altitude bands so the simulator can place
@@ -18,8 +18,10 @@ from pathlib import Path
 
 import networkx as nx
 
-from aerolink.contracts import VehicleType
-from aerolink.vehicle import vehicle_cfg
+from aerolink import vehicle
+
+# The ``serves`` token the committed network data uses for sites the one aircraft type can fly to.
+SERVED_TYPE = "passenger"
 
 
 @dataclass(frozen=True)
@@ -52,7 +54,7 @@ class Edge:
 
 
 class Network:
-    """Routable corridor network with vehicle-aware destination filtering."""
+    """Routable corridor network that knows which sites an aircraft can be sent to."""
 
     def __init__(
         self,
@@ -64,7 +66,7 @@ class Network:
         self.nodes = nodes
         self.edges = edges
         self._site_nodes = [nid for nid, n in nodes.items() if "waypoint" not in n.get("types", [])]
-        self._distance_cache: dict[tuple[str, str, str], float | None] = {}
+        self._distance_cache: dict[tuple[str, str], float | None] = {}
 
     @classmethod
     def from_geojson(cls, path: Path) -> Network:
@@ -116,14 +118,13 @@ class Network:
         return cls(graph, nodes, edges)
 
     def serves(self, node_id: str) -> list[str]:
-        """Vehicle types served by a node (its ``serves`` property, written by
-        `build_network.py`); ``[]`` for waypoints. The loader rejects landing
-        sites without ``serves``."""
+        """What a node serves (its ``serves`` property, written by `build_network.py`);
+        ``[]`` for waypoints. The loader rejects landing sites without ``serves``."""
         return list(self.nodes[node_id].get("serves", []))
 
-    def nodes_for(self, vehicle_type: VehicleType) -> list[str]:
-        """All non-waypoint nodes that can be a destination for this vehicle type."""
-        return [nid for nid in self._site_nodes if vehicle_type in self.serves(nid)]
+    def destinations(self) -> list[str]:
+        """All non-waypoint nodes the aircraft can be sent to."""
+        return [nid for nid in self._site_nodes if SERVED_TYPE in self.serves(nid)]
 
     def is_reachable(self, source: str, target: str) -> bool:
         if source not in self.graph or target not in self.graph:
@@ -134,24 +135,22 @@ class Network:
         self,
         source: str,
         target: str,
-        vehicle_type: VehicleType,
         k: int = 3,
     ) -> list[list[str]]:
         """Return up to k distinct simple paths, sorted by total length.
 
-        Filters out any path whose total edge length exceeds the vehicle's range,
-        and paths that transit another landing site. Only the *target* must serve
-        ``vehicle_type``: the origin is wherever the aircraft is (ARCHITECTURE lets a
-        medical aircraft be based at any site), so it is not checked.
+        Filters out any path whose total edge length exceeds the aircraft's range,
+        and paths that transit another landing site. Only the *target* must be a
+        destination: the origin is wherever the aircraft is, so it is not checked.
         """
         if k <= 0 or source == target:
             return []
         if source not in self.graph or target not in self.graph:
             return []
-        if vehicle_type not in self.serves(target):
+        if SERVED_TYPE not in self.serves(target):
             return []
 
-        max_range = vehicle_cfg(vehicle_type).range_m
+        max_range = vehicle.VEHICLE.range_m
         sites = set(self._site_nodes)
         paths: list[list[str]] = []
         try:
@@ -170,15 +169,15 @@ class Network:
             return []
         return paths
 
-    def route_distance_m(self, source: str, target: str, vehicle_type: VehicleType) -> float | None:
+    def route_distance_m(self, source: str, target: str) -> float | None:
         """Length of the shortest valid route (``shortest_paths`` rules, so within a
         full battery's range), 0 for ``source == target``, None if there is none.
         Cached: the network is immutable."""
         if source == target:
             return 0.0
-        key = (source, target, vehicle_type)
+        key = (source, target)
         if key not in self._distance_cache:
-            paths = self.shortest_paths(source, target, vehicle_type, k=1)
+            paths = self.shortest_paths(source, target, k=1)
             self._distance_cache[key] = self.route_length_m(paths[0]) if paths else None
         return self._distance_cache[key]
 
@@ -189,6 +188,6 @@ class Network:
         """Total ground length of a path in metres."""
         return sum(self.edges[(path[i], path[i + 1])].length_m for i in range(len(path) - 1))
 
-    def est_time_s(self, path: list[str], vehicle_type: VehicleType) -> float:
+    def est_time_s(self, path: list[str]) -> float:
         """Distance / cruise-speed estimate for a path."""
-        return self.route_length_m(path) / vehicle_cfg(vehicle_type).cruise_speed_mps
+        return self.route_length_m(path) / vehicle.VEHICLE.cruise_speed_mps

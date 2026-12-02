@@ -30,7 +30,7 @@ from aerolink.sim.physics import (
 )
 from aerolink.sim.state import AIRBORNE, ON_PAD, AircraftState, WorldState
 from aerolink.sim.world_config import SeparationConfig
-from aerolink.vehicle import vehicle_cfg
+from aerolink.vehicle import VEHICLE
 
 EPS = 1e-6
 RANGE_EPS_M = 1.0  # slack on the range guard (rounding along multi-leg plans)
@@ -97,7 +97,6 @@ class InvariantChecker:
         self.violations: list[Violation] = []
         self._prev: dict[str, _Snap] = {}
         self._sites = {n for n, p in network.nodes.items() if "waypoint" not in p.get("types", [])}
-        self._home_reachable: dict[tuple[str, str], bool] = {}
 
     # ------------------------------------------------------------------ helpers
     def _fail(self, t: float, rule: str, aid: str | None, detail: str) -> None:
@@ -119,7 +118,6 @@ class InvariantChecker:
             self._check_location(t, ac, world)
             self._check_plan(t, ac)
             self._check_energy(t, ac)
-            self._check_medical_home(t, ac)
             self._check_stuck(t, ac)
             self._prev[aid] = _Snap(ac.status, ac.position.lat, ac.position.lon, ac.position.alt_msl_m, ac.velocity_mps)
         self._check_pads(t, world)
@@ -256,8 +254,10 @@ class InvariantChecker:
             self._fail(t, "legs_end_at_destination", aid, f"{legs[-1].end_node} != {plan.destination_node}")
         if plan.destination_node not in self.network.nodes:
             self._fail(t, "unknown_destination", aid, plan.destination_node)
-        elif ac.vehicle_type not in self.network.serves(plan.destination_node):
-            self._fail(t, "destination_serves_type", aid, f"{plan.destination_node} does not serve {ac.vehicle_type}")
+        elif plan.destination_node not in self.network.destinations():
+            self._fail(
+                t, "destination_not_a_site", aid, f"{plan.destination_node} is not a site an aircraft can fly to"
+            )
         transit = [leg.end_node for leg in legs[ac.leg_index : -1] if leg.end_node in self._sites]
         if transit:
             self._fail(t, "site_transit", aid, f"plan transits landing sites {transit}")
@@ -272,22 +272,10 @@ class InvariantChecker:
             return
         if ac.battery_soc <= 0.0:
             self._fail(t, "battery_depleted", aid, "airborne at soc 0")
-        left = ac.battery_soc * vehicle_cfg(ac.vehicle_type).range_m
+        left = ac.battery_soc * VEHICLE.range_m
         need = ac.remaining_route_m()
         if need > left + RANGE_EPS_M:
             self._fail(t, "range_guard", aid, f"remaining route {need:.0f} m > range left {left:.0f} m")
-
-    def _check_medical_home(self, t: float, ac: AircraftState) -> None:
-        if ac.vehicle_type != "medical" or ac.status not in ON_PAD:
-            return
-        node = ac.current_node
-        if node is None or node == ac.home_node:
-            return
-        key = (node, ac.home_node)
-        if key not in self._home_reachable:
-            self._home_reachable[key] = bool(self.network.shortest_paths(node, ac.home_node, "medical", k=1))
-        if not self._home_reachable[key]:
-            self._fail(t, "medical_stranded", ac.aircraft_id, f"at {node}, home {ac.home_node} out of range")
 
     def _check_pads(self, t: float, world: WorldState) -> None:
         for nid in sorted(world.pads):

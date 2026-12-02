@@ -4,11 +4,12 @@
 **/.pytest_cache
 **/.ruff_cache
 web/node_modules
+**/node_modules
+backend/data/realdata
+backend/tests
 backend/data/adsblol/segments-*.parquet
 backend/eval-results/tmp
 basemap
-mosquitto/certs
-mosquitto/passwd
 .env
 *.db
 web/dist

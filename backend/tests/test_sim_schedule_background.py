@@ -16,7 +16,7 @@ def _line_scenario() -> dict:
         "duration_s": 1200,
         "dt_s": 1.0,
         "start_time": "2026-11-20T07:00:00-05:00",
-        "fleet": {"passenger": 2, "medical": 0},
+        "fleet": {"passenger": 2},
         "world": {"separation": True, "schedules": True},
         "pad_turnaround_time_s": 60,
     }
@@ -37,7 +37,7 @@ def test_scheduled_departure_fires_at_time(fl_network: Network):
 
 def test_scheduled_by_type_reassigns_when_busy(fl_network: Network):
     data = _line_scenario()
-    data["fleet"] = {"passenger": 3, "medical": 0}
+    data["fleet"] = {"passenger": 3}
     data["schedule"] = [
         {"aircraft": "sim-p00", "origin": "ev-sef", "destination": "ev-lal", "departure_local": "07:01:00"},
         {"aircraft": "passenger", "origin": "ev-suntrax", "destination": "ev-lal", "departure_local": "07:05:00"},
@@ -52,7 +52,7 @@ def test_scheduled_by_type_reassigns_when_busy(fl_network: Network):
 
 def test_schedule_conflict_logged_when_no_aircraft_available(fl_network: Network):
     data = _line_scenario()
-    data["fleet"] = {"passenger": 1, "medical": 0}
+    data["fleet"] = {"passenger": 1}
     data["schedule"] = [
         {"aircraft": "sim-p00", "origin": "ev-sef", "destination": "ev-lal", "departure_local": "07:01:00"},
         {"aircraft": "sim-p00", "origin": "ev-sef", "destination": "ev-lal", "departure_local": "07:02:00"},
@@ -74,7 +74,7 @@ def test_background_tracks_are_deterministic(fl_network: Network):
     a = run_simulation(fl_network, scenario)
     b = run_simulation(fl_network, scenario)
     assert a.digest() == b.digest()
-    bg_ids = {rec["aircraft_id"] for rec in a.telemetry if rec["vehicle_type"] == "background"}
+    bg_ids = {rec["aircraft_id"] for rec in a.telemetry if rec["aircraft_id"].startswith("bg-")}
     assert bg_ids == {"bg-000", "bg-001", "bg-002"}
 
 
@@ -96,7 +96,7 @@ def test_background_aircraft_are_in_telemetry(fl_network: Network):
         background_traffic=cfg,
     )
     result = run_simulation(fl_network, scenario)
-    bg_ids = {rec["aircraft_id"] for rec in result.telemetry if rec["vehicle_type"] == "background"}
+    bg_ids = {rec["aircraft_id"] for rec in result.telemetry if rec["aircraft_id"].startswith("bg-")}
     assert bg_ids == {"bg-000", "bg-001", "bg-002"}
 
 

@@ -1,0 +1,678 @@
+{
+  "schema": "aerolink-eval/1",
+  "generated_by": "python -m aerolink.eval.harness",
+  "network": "central-fl-v1",
+  "ai_forecaster": "aerolink-gbm",
+  "lambda_s": 600.0,
+  "synthetic": true,
+  "scenarios": [
+    {
+      "scenario": "demo_congestion",
+      "seed": 61,
+      "duration_s": 7200,
+      "synthetic_slowdown": true,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 10,
+          "route_travel_time": {
+            "door_to_door_mean_s": 2489.5,
+            "door_to_door_p95_s": 2782.2,
+            "trip_mean_s": 2481.9,
+            "trip_p95_s": 2751.3999999999996
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 46,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.6620568646486901,
+            "bins": 111
+          }
+        },
+        "AI": {
+          "trips": 10,
+          "route_travel_time": {
+            "door_to_door_mean_s": 2489.5,
+            "door_to_door_p95_s": 2782.2,
+            "trip_mean_s": 2481.9,
+            "trip_p95_s": 2751.3999999999996
+          },
+          "eta": {
+            "mae_s": 841.3701932,
+            "p90_s": 1160.0821305,
+            "coverage_p10_p90": 0.1,
+            "flights": 10
+          },
+          "recommendation_frequency": {
+            "requests": 10,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 46,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.6620568646486901,
+            "bins": 111
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "fdot_high_peak",
+      "seed": 51,
+      "duration_s": 3600,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 34,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1301.2345067647059,
+            "door_to_door_p95_s": 2308.9378428,
+            "trip_mean_s": 1297.7941176470588,
+            "trip_p95_s": 2308.4
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 0.625,
+            "recall": 0.047619047619047616,
+            "predicted_heavy": 8,
+            "actual_heavy": 105,
+            "true_positive": 5
+          },
+          "prediction_error": {
+            "count_mae": 0.6161483055918905,
+            "bins": 317
+          }
+        },
+        "AI": {
+          "trips": 34,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1301.2345067647059,
+            "door_to_door_p95_s": 2308.9378428,
+            "trip_mean_s": 1297.7941176470588,
+            "trip_p95_s": 2308.4
+          },
+          "eta": {
+            "mae_s": 79.56183420588236,
+            "p90_s": 166.3586663,
+            "coverage_p10_p90": 0.7647058823529411,
+            "flights": 34
+          },
+          "recommendation_frequency": {
+            "requests": 59,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 0.625,
+            "recall": 0.047619047619047616,
+            "predicted_heavy": 8,
+            "actual_heavy": 105,
+            "true_positive": 5
+          },
+          "prediction_error": {
+            "count_mae": 0.6161483055918905,
+            "bins": 317
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "i4_corridor_rush",
+      "seed": 50,
+      "duration_s": 3600,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 18,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1272.2146972777778,
+            "door_to_door_p95_s": 1607.6499999999996,
+            "trip_mean_s": 1270.111111111111,
+            "trip_p95_s": 1607.6499999999996
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 0.5,
+            "recall": 0.03225806451612903,
+            "predicted_heavy": 4,
+            "actual_heavy": 62,
+            "true_positive": 2
+          },
+          "prediction_error": {
+            "count_mae": 0.6255967472555395,
+            "bins": 167
+          }
+        },
+        "AI": {
+          "trips": 18,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1272.2146972777778,
+            "door_to_door_p95_s": 1607.6499999999996,
+            "trip_mean_s": 1270.111111111111,
+            "trip_p95_s": 1607.6499999999996
+          },
+          "eta": {
+            "mae_s": 102.26469383333331,
+            "p90_s": 206.5841716,
+            "coverage_p10_p90": 0.7222222222222222,
+            "flights": 18
+          },
+          "recommendation_frequency": {
+            "requests": 30,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 0.5,
+            "recall": 0.03225806451612903,
+            "predicted_heavy": 4,
+            "actual_heavy": 62,
+            "true_positive": 2
+          },
+          "prediction_error": {
+            "count_mae": 0.6255967472555395,
+            "bins": 167
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "i4_peak",
+      "seed": 43,
+      "duration_s": 3600,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 16,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1302.3353960625,
+            "door_to_door_p95_s": 2355.7393497499997,
+            "trip_mean_s": 1299.25,
+            "trip_p95_s": 2355.0
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 0.0,
+            "recall": 0.0,
+            "predicted_heavy": 2,
+            "actual_heavy": 51,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5882133900811701,
+            "bins": 164
+          }
+        },
+        "AI": {
+          "trips": 16,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1302.3353960625,
+            "door_to_door_p95_s": 2355.7393497499997,
+            "trip_mean_s": 1299.25,
+            "trip_p95_s": 2355.0
+          },
+          "eta": {
+            "mae_s": 81.87496262500004,
+            "p90_s": 141.19748000000004,
+            "coverage_p10_p90": 0.875,
+            "flights": 16
+          },
+          "recommendation_frequency": {
+            "requests": 27,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 0.0,
+            "recall": 0.0,
+            "predicted_heavy": 2,
+            "actual_heavy": 51,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5882133900811701,
+            "bins": 164
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "nominal_day",
+      "seed": 42,
+      "duration_s": 3600,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 3,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1503.8095876666666,
+            "door_to_door_p95_s": 2198.8585086999997,
+            "trip_mean_s": 1503.3333333333333,
+            "trip_p95_s": 2198.5
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 10,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.6065623671415025,
+            "bins": 34
+          }
+        },
+        "AI": {
+          "trips": 3,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1503.8095876666666,
+            "door_to_door_p95_s": 2198.8585086999997,
+            "trip_mean_s": 1503.3333333333333,
+            "trip_p95_s": 2198.5
+          },
+          "eta": {
+            "mae_s": 41.6917956666667,
+            "p90_s": 53.012764399999924,
+            "coverage_p10_p90": 1.0,
+            "flights": 3
+          },
+          "recommendation_frequency": {
+            "requests": 7,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 10,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.6065623671415025,
+            "bins": 34
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "orlando_event_egress",
+      "seed": 49,
+      "duration_s": 7200,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 23,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1364.7246449565218,
+            "door_to_door_p95_s": 1708.0,
+            "trip_mean_s": 1364.6521739130435,
+            "trip_p95_s": 1708.0
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 1.0,
+            "recall": 0.3103448275862069,
+            "predicted_heavy": 18,
+            "actual_heavy": 58,
+            "true_positive": 18
+          },
+          "prediction_error": {
+            "count_mae": 0.6913806017990808,
+            "bins": 182
+          }
+        },
+        "AI": {
+          "trips": 23,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1364.7246449565218,
+            "door_to_door_p95_s": 1708.0,
+            "trip_mean_s": 1364.6521739130435,
+            "trip_p95_s": 1708.0
+          },
+          "eta": {
+            "mae_s": 85.82120221739125,
+            "p90_s": 147.5307336,
+            "coverage_p10_p90": 0.6086956521739131,
+            "flights": 23
+          },
+          "recommendation_frequency": {
+            "requests": 25,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": 1.0,
+            "recall": 0.3103448275862069,
+            "predicted_heavy": 18,
+            "actual_heavy": 58,
+            "true_positive": 18
+          },
+          "prediction_error": {
+            "count_mae": 0.6913806017990808,
+            "bins": 182
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "sebring_race_weekend",
+      "seed": 44,
+      "duration_s": 7200,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 26,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1474.8258249615383,
+            "door_to_door_p95_s": 2752.7656859999997,
+            "trip_mean_s": 1311.1538461538462,
+            "trip_p95_s": 2254.5
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 92,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5868224658200244,
+            "bins": 278
+          }
+        },
+        "AI": {
+          "trips": 26,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1474.8258249615383,
+            "door_to_door_p95_s": 2752.7656859999997,
+            "trip_mean_s": 1311.1538461538462,
+            "trip_p95_s": 2254.5
+          },
+          "eta": {
+            "mae_s": 105.15628930769232,
+            "p90_s": 202.51557849999995,
+            "coverage_p10_p90": 0.8461538461538461,
+            "flights": 26
+          },
+          "recommendation_frequency": {
+            "requests": 33,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 92,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5868224658200244,
+            "bins": 278
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "slow_and_diverted",
+      "seed": 46,
+      "duration_s": 7200,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 2,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1791.1515934999998,
+            "door_to_door_p95_s": 1995.9203292499997,
+            "trip_mean_s": 1790.5,
+            "trip_p95_s": 1995.25
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 10,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5892865051581747,
+            "bins": 31
+          }
+        },
+        "AI": {
+          "trips": 2,
+          "route_travel_time": {
+            "door_to_door_mean_s": 1791.1515934999998,
+            "door_to_door_p95_s": 1995.9203292499997,
+            "trip_mean_s": 1790.5,
+            "trip_p95_s": 1995.25
+          },
+          "eta": {
+            "mae_s": 204.31242399999974,
+            "p90_s": 211.0402783999998,
+            "coverage_p10_p90": 1.0,
+            "flights": 2
+          },
+          "recommendation_frequency": {
+            "requests": 2,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 10,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5892865051581747,
+            "bins": 31
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    },
+    {
+      "scenario": "telemetry_dropout",
+      "seed": 48,
+      "duration_s": 3600,
+      "synthetic_slowdown": false,
+      "repeatable": true,
+      "configs": {
+        "B0": {
+          "trips": 2,
+          "route_travel_time": {
+            "door_to_door_mean_s": 756.051793,
+            "door_to_door_p95_s": 1269.0051793,
+            "trip_mean_s": 755.5,
+            "trip_p95_s": 1268.05
+          },
+          "eta": null,
+          "recommendation_frequency": null,
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 5,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5475409817839861,
+            "bins": 23
+          }
+        },
+        "AI": {
+          "trips": 2,
+          "route_travel_time": {
+            "door_to_door_mean_s": 756.051793,
+            "door_to_door_p95_s": 1269.0051793,
+            "trip_mean_s": 755.5,
+            "trip_p95_s": 1268.05
+          },
+          "eta": {
+            "mae_s": 15.330643500000008,
+            "p90_s": 22.25634309999997,
+            "coverage_p10_p90": 1.0,
+            "flights": 2
+          },
+          "recommendation_frequency": {
+            "requests": 6,
+            "differs_from_shortest": 0,
+            "share": 0.0
+          },
+          "congestion_detection": {
+            "bin_s": 60,
+            "horizon_s": 600,
+            "precision": null,
+            "recall": 0.0,
+            "predicted_heavy": 0,
+            "actual_heavy": 5,
+            "true_positive": 0
+          },
+          "prediction_error": {
+            "count_mae": 0.5475409817839861,
+            "bins": 23
+          }
+        }
+      },
+      "delta_ai_minus_b0": {
+        "door_to_door_mean_s": 0.0,
+        "door_to_door_p95_s": 0.0
+      },
+      "note": "AI agrees with shortest path on every departure: no time difference. This is the correct answer here."
+    }
+  ],
+  "summary": {
+    "scenarios": 9,
+    "ai_better": 0,
+    "equal": 9,
+    "ai_worse": 0,
+    "tolerance_s": 0.0,
+    "p95_tolerance": 0.02
+  },
+  "controls": {
+    "demo_congestion": {
+      "lambda_0": {
+        "departures_where_ai_differs": 0,
+        "samples": 120,
+        "window_s": null
+      },
+      "no_observations": {
+        "departures_where_ai_differs": 0,
+        "samples": 120,
+        "window_s": null
+      }
+    }
+  },
+  "demo": {
+    "origin": "ev-lal",
+    "destination": "ev-water-st",
+    "window_s": null,
+    "window_resolution_s": 60.0,
+    "reason": "No route advantage on the demo: the AI recommended a different route than shortest path at 0 of 120 sampled departures, so there is no window where its flight beats the shortest one"
+  }
+}

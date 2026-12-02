@@ -26,9 +26,9 @@ import lightgbm as lgb
 import numpy as np
 from mapie.regression import ConformalizedQuantileRegressor
 
-from aerolink.contracts import VehicleType
 from aerolink.forecast.features import (
     POSITION_HORIZONS_S,
+    TrafficObservation,
     cv_point,
     cv_state,
     eta_query_row,
@@ -110,6 +110,8 @@ class GBMForecaster(Forecaster):
         # planned flights sharing a node with the path being scored.
         self.traffic_ahead: float = math.nan
         self.local_hour: float | None = None  # local hour of day, if the caller knows it
+        # What other aircraft were recently seen flying on the corridors (EPIC-08 P2.2); None = no observation.
+        self.observed: TrafficObservation | None = None
 
     @property
     def name(self) -> str:
@@ -128,7 +130,6 @@ class GBMForecaster(Forecaster):
         self,
         tracks: list[np.ndarray],
         horizons_s: list[int] | None = None,
-        vehicles: list[str] | None = None,
         hours: list[float] | None = None,
         graphs: list[dict[str, float]] | None = None,
     ) -> list[list[PositionPrediction]]:
@@ -142,7 +143,6 @@ class GBMForecaster(Forecaster):
                     position_row(
                         tracks[i],
                         h,
-                        vehicles[i] if vehicles else None,
                         hours[i] if hours else None,
                         graphs[i] if graphs else None,
                     )
@@ -180,12 +180,11 @@ class GBMForecaster(Forecaster):
         self,
         track: list[tuple[float, float, float]],
         t_s: float,
-        vehicle_type: VehicleType,
         horizons_s: list[int] | None = None,
     ) -> list[PositionPrediction]:
         if len(track) < 2:
             return [PositionPrediction(h, -10.0, 0.0, 10.0, -10.0, 0.0, 10.0, -5.0, 0.0, 5.0) for h in horizons_s or []]
-        return self.predict_position_batch([np.asarray(track)], horizons_s, vehicles=[vehicle_type])[0]
+        return self.predict_position_batch([np.asarray(track)], horizons_s)[0]
 
     # --- ETA head ------------------------------------------------------------------------
 
@@ -193,13 +192,12 @@ class GBMForecaster(Forecaster):
         self,
         path: list[str],
         origin_t_s: float,
-        vehicle_type: VehicleType,
         track: list[tuple[float, float, float]] | None = None,
         current_speed_mps: float | None = None,
     ) -> EtaPrediction:
         assert self.network is not None and self.eta is not None, "ETA head needs the network and an ETA model"
         row, speed = eta_query_row(
-            self.network, path, vehicle_type, self.local_hour, self.traffic_ahead, current_speed_mps
+            self.network, path, self.local_hour, self.traffic_ahead, current_speed_mps, self.observed
         )
         from_rest = not (current_speed_mps is not None and current_speed_mps > 1.0)
         # departure queries have their own conformal calibration (older bundles: one model for both)

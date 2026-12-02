@@ -12,8 +12,7 @@ Aircraft move along oriented ``FlightLeg``s. Each step:
 
 Accepted simplifications (hardening plan D1/D2): wind acts only along track, so
 a crosswind changes neither ground speed nor heading; the accel, decel and
-climb limits are one set shared by both vehicle types (only cruise speed and
-range differ per type).
+climb limits are one set.
 """
 
 from __future__ import annotations
@@ -25,7 +24,7 @@ from dataclasses import dataclass
 from aerolink.network import Edge, Network
 from aerolink.sim.state import AircraftState, FlightLeg, SimPosition, WindField
 from aerolink.sim.world_config import EnergyConfig
-from aerolink.vehicle import vehicle_cfg
+from aerolink.vehicle import VEHICLE
 
 EARTH_RADIUS_M = 6_371_008.8
 FT_TO_M = 0.3048
@@ -206,6 +205,7 @@ def advance(
     stop_remaining_m: float,
     on_node: NodeCallback | None = None,
     energy: EnergyConfig | None = None,
+    speed_factor: float = 1.0,
 ) -> StepResult:
     """Advance an airborne aircraft one step, mutating ``ac`` in place.
 
@@ -213,6 +213,8 @@ def advance(
     must come to rest (0 = the pad itself, >0 = a hold point short of it).
     ``on_node`` is called for every intermediate node crossed; if it returns new
     legs (a reroute starting at that node), travel continues on them.
+    ``speed_factor`` (< 1) is a scripted corridor slowdown (``CorridorSlowdown``): the ground speed target is scaled.
+    1.0 leaves the arithmetic untouched.
     """
     leg = ac.leg
     if leg is None:
@@ -227,6 +229,8 @@ def advance(
     if leg.cruise_alt_m - ac.position.alt_msl_m > CLIMB_SPEED_ALT_BAND_M and ac.status == "climbing":
         airspeed *= CLIMB_SPEED_FACTOR
     ground_target = max(0.0, airspeed + wind.along_track_component(course))
+    if speed_factor != 1.0:
+        ground_target *= speed_factor
     # Apply any pilot/safety speed cap set before advance (e.g. separation).
     if ac.velocity_cap_mps is not None and ac.velocity_cap_mps < ground_target:
         ground_target = ac.velocity_cap_mps
@@ -275,7 +279,7 @@ def advance(
     ac.heading_deg = course
     ac.velocity_mps = v1
     if energy is None:
-        ac.battery_soc = max(0.0, ac.battery_soc - travel / vehicle_cfg(ac.vehicle_type).range_m)
+        ac.battery_soc = max(0.0, ac.battery_soc - travel / VEHICLE.range_m)
     else:
         from aerolink.sim.energy import step_energy_drain
 

@@ -3,8 +3,7 @@
 import json
 import os
 
-# Torch (Chronos) and LightGBM each ship their own OpenMP runtime; on macOS loading both in one process segfaults or
-# hangs unless OpenMP is single-threaded. Set before any test imports either library (found in E1b).
+# Keep OpenMP single-threaded (LightGBM and numpy): predictable and no thread oversubscription under xdist.
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 from pathlib import Path  # noqa: E402
@@ -74,7 +73,7 @@ import pytest  # noqa: E402
 
 from aerolink.forecast.cv import CVForecaster  # noqa: E402
 from aerolink.network import Edge, Network  # noqa: E402
-from aerolink.routing.a1 import A1Advisor, A1Config  # noqa: E402
+from aerolink.routing.aerolink import AeroLinkAdvisor, AeroLinkConfig  # noqa: E402
 
 NETWORK_FILE = REPO / "airspace" / "central-fl-v1.geojson"
 
@@ -86,9 +85,9 @@ def fl_network() -> Network:
 
 
 @pytest.fixture(scope="session")
-def fl_a1(fl_network: Network) -> A1Advisor:
-    """A1 advisor over the committed Central Florida network."""
-    return A1Advisor(fl_network, CVForecaster(fl_network), cfg=A1Config())
+def fl_ai(fl_network: Network) -> AeroLinkAdvisor:
+    """The AeroLink engine (cv ETAs) over the committed Central Florida network."""
+    return AeroLinkAdvisor(fl_network, CVForecaster(fl_network), cfg=AeroLinkConfig())
 
 
 def make_network(nodes: dict[str, dict], edges: list[tuple[str, str, float]], band=(2500, 3000)) -> Network:
@@ -153,3 +152,66 @@ def line_network() -> Network:
         for u, v in pairs
     ]
     return make_network(nodes, edges)
+
+
+# --------------------------------------------------------------------------- service
+import secrets  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from aerolink.service import auth as ops_auth  # noqa: E402
+from aerolink.service.app import create_app  # noqa: E402
+from aerolink.service.settings import Settings  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def ops_passwords() -> dict[str, str]:
+    """Throwaway Ops passwords, generated per test session; the real ones are never known to the tests."""
+    return {"Admin": secrets.token_urlsafe(16), "Judge": secrets.token_urlsafe(16)}
+
+
+@pytest.fixture(scope="session")
+def ops_hashes(ops_passwords: dict[str, str]) -> dict[str, str]:
+    return {u: ops_auth.hash_password(p) for u, p in ops_passwords.items()}
+
+
+@pytest.fixture(scope="session")
+def empty_model_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """An empty model directory: the planner falls back to ``cv`` (degraded). Keeps most service tests light."""
+    return tmp_path_factory.mktemp("no-models")
+
+
+MakeSettings = Callable[..., Settings]
+
+
+@pytest.fixture
+def make_settings(tmp_path: Path, ops_hashes: dict[str, str], empty_model_dir: Path) -> MakeSettings:
+    def make(**kw: Any) -> Settings:
+        base: dict[str, Any] = dict(
+            database_url=f"sqlite+aiosqlite:///{tmp_path}/test.db",
+            model_dir=empty_model_dir,
+            sim_enabled=False,
+            pairing_secret="test-pairing-secret-0123456789",
+            aerolink_site="https://aerolink.test",
+            cookie_secure=False,
+            ops_admin_password_hash=ops_hashes["Admin"],
+            ops_judge_password_hash=ops_hashes["Judge"],
+            ws_snapshot_seconds=0.5,
+            ws_heartbeat_seconds=0.5,
+        )
+        return Settings(**{**base, **kw})
+
+    return make
+
+
+@pytest.fixture
+def client(make_settings: MakeSettings) -> Iterator[TestClient]:
+    """The app with the simulator off (telemetry is posted by the test)."""
+    with TestClient(create_app(make_settings())) as c:
+        yield c
+
+
+def ops_login(c: TestClient, passwords: dict[str, str], user: str = "Admin") -> None:
+    r = c.post("/api/auth/login", json={"username": user, "password": passwords[user]})
+    assert r.status_code == 200, r.text

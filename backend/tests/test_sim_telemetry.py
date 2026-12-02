@@ -8,7 +8,7 @@ import pytest
 from conftest import validator
 
 from aerolink.contracts import Telemetry
-from aerolink.sim.state import AircraftState, FlightPlan, SimPosition
+from aerolink.sim.state import AircraftState, SimPosition
 from aerolink.sim.telemetry import M_PER_DEG_LAT, TelemetryNoise, seeded_uuid, telemetry_record
 
 TS = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
@@ -24,7 +24,6 @@ def must(*args, **kwargs) -> dict:
 def ac(status="cruise", seed=0, **kw) -> AircraftState:
     a = AircraftState(
         aircraft_id="sim-p00",
-        vehicle_type="passenger",
         home_node="ev-orl",
         status=status,
         current_node=None,
@@ -40,14 +39,11 @@ def ac(status="cruise", seed=0, **kw) -> AircraftState:
 
 
 def test_record_validates_against_model_and_schema():
-    a = ac()
-    a.active_flight = FlightPlan(seeded_uuid(a.rng), seeded_uuid(a.rng), seeded_uuid(a.rng), ["x", "y"], "y", 0.0, {})
-    rec = telemetry_record(a, TS)
+    rec = telemetry_record(ac(), TS)
     assert rec is not None
     Telemetry.model_validate_json(json.dumps(rec))
     validator("telemetry").validate(rec)
     assert rec["timestamp"] == "2026-11-20T12:00:00Z"
-    assert rec["active_flight_id"] == str(a.active_flight.flight_id)
 
 
 @pytest.mark.parametrize("status", ["parked", "turnaround"])
@@ -62,8 +58,8 @@ def test_record_when_airborne(status):
 
 def test_zero_noise_is_exact():
     rec = must(ac(vertical_speed_mps=-3.0), TS, TelemetryNoise(0, 0, 0))
-    assert rec["position"] == {"lat": 28.5, "lon": -81.3, "alt_msl_m": 800.0}
-    assert rec["motion"] == {"ground_speed_mps": 60.0, "course_deg": 45.0, "vertical_speed_mps": -3.0}
+    assert (rec["lat"], rec["lon"], rec["alt_m"]) == (28.5, -81.3, 800.0)
+    assert (rec["ground_speed_mps"], rec["heading_deg"], rec["vertical_speed_mps"]) == (60.0, 45.0, -3.0)
 
 
 def test_noise_has_configured_scale_in_metres():
@@ -72,9 +68,9 @@ def test_noise_has_configured_scale_in_metres():
     dn, de, dv = [], [], []
     for _ in range(4000):
         r = must(a, TS, noise)
-        dn.append((r["position"]["lat"] - 28.5) * M_PER_DEG_LAT)
-        de.append((r["position"]["lon"] + 81.3) * M_PER_DEG_LAT * math.cos(math.radians(28.5)))
-        dv.append(r["motion"]["ground_speed_mps"] - 60.0)
+        dn.append((r["lat"] - 28.5) * M_PER_DEG_LAT)
+        de.append((r["lon"] + 81.3) * M_PER_DEG_LAT * math.cos(math.radians(28.5)))
+        dv.append(r["ground_speed_mps"] - 60.0)
     assert np.std(dn) == pytest.approx(10, rel=0.05)
     assert np.std(de) == pytest.approx(10, rel=0.05)  # regression: lon scaling used to be wrong
     assert np.std(dv) == pytest.approx(1, rel=0.05)
@@ -98,21 +94,21 @@ def test_dropout_does_not_shift_noise_sequence():
     for f, d in zip(full, dropped, strict=True):
         assert f is not None
         if d is not None:
-            assert d["position"] == f["position"] and d["message_id"] == f["message_id"]
+            assert (d["lat"], d["lon"], d["ground_speed_mps"]) == (f["lat"], f["lon"], f["ground_speed_mps"])
 
 
 def test_speed_clamped_to_contract_range():
     for _ in range(100):
         r = must(ac(velocity_mps=0.0), TS, TelemetryNoise(speed_mps=50))
-        assert 0 <= r["motion"]["ground_speed_mps"] <= 150
+        assert 0 <= r["ground_speed_mps"] <= 150
     r = must(ac(velocity_mps=200.0), TS, TelemetryNoise(0, 0))
-    assert r["motion"]["ground_speed_mps"] == 150
+    assert r["ground_speed_mps"] == 150
 
 
 def test_course_and_vertical_speed_normalised():
-    assert must(ac(heading_deg=360.0), TS)["motion"]["course_deg"] == 0.0
-    assert must(ac(heading_deg=-1e-17), TS)["motion"]["course_deg"] < 360
-    assert must(ac(vertical_speed_mps=99), TS)["motion"]["vertical_speed_mps"] == 50
+    assert must(ac(heading_deg=360.0), TS)["heading_deg"] == 0.0
+    assert must(ac(heading_deg=-1e-17), TS)["heading_deg"] < 360
+    assert must(ac(vertical_speed_mps=99), TS)["vertical_speed_mps"] == 50
 
 
 def test_seeded_uuid_is_deterministic_v4():
@@ -121,10 +117,12 @@ def test_seeded_uuid_is_deterministic_v4():
     assert u1 == u2 and isinstance(u1, UUID) and u1.version == 4
 
 
-def test_message_ids_unique():
-    a = ac()
-    ids = {must(a, TS)["message_id"] for _ in range(1000)}
-    assert len(ids) == 1000
+def test_idle_demo_aircraft_report_parked_at_their_pad_without_noise():
+    a = ac("parked", demo=True, velocity_mps=0.0, heading_deg=0.0)
+    rec = must(a, TS, TelemetryNoise(position_m=50.0, speed_mps=5.0))
+    assert (rec["lat"], rec["lon"], rec["alt_m"]) == (28.5, -81.3, 800.0)
+    assert rec["ground_speed_mps"] == 0.0 and rec["vertical_speed_mps"] == 0.0
+    Telemetry.model_validate_json(json.dumps(rec))
 
 
 def test_telemetry_does_not_touch_behaviour_rng():

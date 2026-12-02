@@ -121,7 +121,6 @@ def controller(
         padlib.occupy(pads[home], aid)
         fleet[aid] = AircraftState(
             aircraft_id=aid,
-            vehicle_type="passenger",
             home_node=home,
             status="parked",
             current_node=home,
@@ -135,8 +134,6 @@ def controller(
         dt_s=1.0,
         demand=DemandConfig(0, 0, 0),
         cruise_speed_sigma=0.0,
-        destination_change_probability=0.0,
-        suggestion_acceptance_rate=0.0,
         turnaround_s=30,
         separation=sep,
         world=WorldToggles(separation=separation),
@@ -199,7 +196,7 @@ class Run:
 def depart(ctl: Controller, aid: str, dest: str, speed: float = 60.0) -> bool:
     origin = ctl.world.aircraft[aid].current_node
     assert origin is not None
-    n = len(ctl.network.shortest_paths(origin, dest, "passenger", k=1)[0]) - 1
+    n = len(ctl.network.shortest_paths(origin, dest, k=1)[0]) - 1
     return ctl.pilots[aid].depart(dest, planned_speeds=[speed] * n)
 
 
@@ -257,18 +254,6 @@ def test_holding_stack_waits_above_the_approach_path():
     assert approach_alt_m(ac, leg, 1000.0) == pytest.approx(glide + STACK_ALT_OFFSET_M)
     ac.pad_cleared = True  # cleared: back onto the glide path
     assert approach_alt_m(ac, leg, 1000.0) == pytest.approx(glide)
-
-
-def test_reroute_may_not_turn_back_onto_the_edge_just_flown():
-    net = line()
-    for sep_on in (True, False):
-        ctl = controller(net, {"p0": "a"}, separation=sep_on)
-        depart(ctl, "p0", "b")
-        plan = ctl.world.aircraft["p0"].active_flight
-        assert plan is not None
-        plan.flown.append("w")
-        assert ctl.pilots["p0"]._u_turn(["w", "a"]) is sep_on
-        assert not ctl.pilots["p0"]._u_turn(["w", "b"])
 
 
 # ------------------------------------------------------------- integration

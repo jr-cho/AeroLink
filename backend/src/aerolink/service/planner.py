@@ -1,4 +1,5 @@
-"""Adapter from the pure calculation layer (A1 / B1 advisors) to v4.0 contract messages.
+"""Adapter from the pure calculation layer (AeroLink engine or shortest-path baseline) to contracts v5 messages,
+plus the forecaster registry (``aerolink-gbm`` with a ``cv`` fallback).
 
 Everything here is synchronous and side-effect free, so the service runs it in a worker
 thread (``asyncio.to_thread``) and the same inputs always give the same options.
@@ -6,45 +7,90 @@ thread (``asyncio.to_thread``) and the same inputs always give the same options.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import math
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
-from typing import Any, Literal, cast
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
-import numpy as np
-
-from aerolink.contracts import SCHEMA_VERSION, CostTerms, Eta, Route, RouteResponse, Segment, TrafficLevel, VehicleType
+from aerolink import contracts as v5
+from aerolink.forecast.cv import CVForecaster
+from aerolink.forecast.features import TrafficObservation, build_observation
 from aerolink.forecast.gbm import GBMForecaster
 from aerolink.forecast.interface import Forecaster
 from aerolink.forecast.simdata import graph_context
-from aerolink.navigation.b1 import B1Advisor
-from aerolink.network import Network
-from aerolink.offroute.detector import cross_track_m, detect, reachable_mass, route_polyline
-from aerolink.routing.aerolink import ABLATIONS, AeroLinkAdvisor
-from aerolink.service.ai import route_segments
-from aerolink.service.live import distance_m
-from aerolink.service.models import ModelRegistry
+from aerolink.network import SERVED_TYPE, Network
+from aerolink.routing.aerolink import AeroLinkAdvisor, AeroLinkConfig
 from aerolink.service.settings import Settings
 from aerolink.sim.state import FlightPlan
-from aerolink.summary.llm import call_llm, summarize, template_summary
 from aerolink.traffic import TrafficForecast, forecast_traffic
-from aerolink.vehicle import vehicle_cfg
+from aerolink.vehicle import VEHICLE
 
+if TYPE_CHECKING:
+    from aerolink.service.state import LiveState
+
+TrafficLevel = v5.TrafficLevel
 FT_TO_M = 0.3048
 RESPONSE_TTL_S = 60
-Method = Literal["classical", "aerolink"]
-FL_TZ = ZoneInfo("America/New_York")  # the demand model's time of day is local time
-SUGGESTION_ENGINE = "A5"  # the full AeroLink configuration (routing/aerolink.py ABLATIONS)
+Method = Literal["shortest", "aerolink"]
+FL_TZ = ZoneInfo("America/New_York")  # the forecaster's time of day is local time
+SHORTEST_WINDOW_S = 60.0  # the shortest-path baseline predicts no waits and a fixed +-60 s arrival window
+log = logging.getLogger("aerolink.planner")
 CONE_STEPS_MIN = tuple(range(0, 50, 5))
+
+
+_R_EARTH_M = 6_371_000.0
+
+
+def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Haversine distance."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * _R_EARTH_M * math.asin(math.sqrt(a))
+
+
+@dataclass(frozen=True)
+class Eta:
+    node: str
+    eta_p10: datetime
+    eta_p50: datetime
+    eta_p90: datetime
 
 
 def ts(t_s: float) -> datetime:
     return datetime.fromtimestamp(t_s, UTC)
+
+
+def template_summary(response: dict, names: dict[str, str] | None = None) -> str:
+    """The route explanation: deterministic text built from the cost terms (PLAN-Simplify D13). No language model."""
+    names = names or {}
+    routes = response["routes"]
+    if not routes:
+        return "No route is available right now."
+    best = routes[0]
+    dest = best["eta"][-1] if best.get("eta") else None
+    place = names.get(dest["node"], dest["node"]) if dest else "your destination"
+    total = round(best["est_time_s"] / 60) + round(best["expected_wait_s"] / 60)
+    text = f"Recommended route: about {total} min to {place}, {best['traffic']} traffic."
+    if len(routes) > 1:
+        other = round(routes[1]["est_time_s"] / 60) + round(routes[1]["expected_wait_s"] / 60)
+        diff = other - total
+        if diff > 0:
+            text += f" The next option takes {diff} min longer."
+        elif diff < 0:
+            # Ranked below despite being quicker: its cost (time + wait + risk) is higher, so the risk is.
+            text += f" The next option is {-diff} min quicker but has a higher bunching risk."
+        else:
+            text += " The next option takes about as long."
+    return text
 
 
 def flight_plan(row: dict[str, Any]) -> FlightPlan:
@@ -52,12 +98,12 @@ def flight_plan(row: dict[str, Any]) -> FlightPlan:
     return FlightPlan(
         flight_id=UUID(row["flight_id"]),
         request_id=UUID(row["request_id"]),
-        route_id=UUID(row["route_id"]),
+        route_id=UUID(row["option"]["option_id"]),
         path=list(row["path"]),
         destination_node=row["destination"],
         departure_time=float(row["departure_s"]),
         eta_by_node={k: float(v) for k, v in row["eta_by_node"].items()},
-        purpose="medical_dispatch" if row["vehicle_type"] == "medical" else "passenger",
+        purpose="passenger",
     )
 
 
@@ -75,18 +121,15 @@ class Option:
 
 
 class LiveAeroLinkAdvisor(AeroLinkAdvisor):
-    """The ablations' full AeroLink engine, bound to live data instead of a simulated world.
+    """The AeroLink engine bound to live data instead of a simulated world.
 
-    Nothing about routing changes. Only the three inputs the simulator normally supplies do:
-    the planned flights (a snapshot the planner sets under its lock), the local time of day
-    (from the wall clock) and the off-route aircraft (those the detector flagged).
+    Nothing about routing changes. Only the two inputs the simulator normally supplies do: the planned flights
+    (a snapshot the planner sets under its lock) and the local time of day (from the wall clock).
     """
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.snapshot: list[FlightPlan] = []
-        self.off_route: dict[str, tuple[float, float, float]] = {}  # aircraft -> lat, lon, speed
-        self.adsb: Any = None  # live ADS-B feed (adsb_live.AdsbFeed): background traffic only, never routed
 
     def local_hour(self, t_s: float) -> float:
         d = datetime.fromtimestamp(t_s, FL_TZ)
@@ -95,43 +138,73 @@ class LiveAeroLinkAdvisor(AeroLinkAdvisor):
     def planned_flights(self) -> list[FlightPlan]:
         return self.snapshot
 
-    def off_route_mass(self, t_s: float) -> list[tuple[float, str, float, float, float]]:
-        out: list[tuple[float, str, float, float, float]] = []
-        for lat, lon, speed in self.off_route.values():
-            out += reachable_mass(self.network, lat, lon, speed, t_s)
-        if self.adsb is not None:  # real aircraft nearby count as traffic in the forecast
-            out += self.adsb.background_mass(self.network, t_s)
-        return out
-
-    def etas(self, path: list[str], t_s: float, vehicle_type: VehicleType, planned: list[FlightPlan]):
+    def etas(self, path: list[str], t_s: float, planned: list[FlightPlan], observed: TrafficObservation | None = None):
         """Per-node ETAs with the same context ``request_routes`` gave the forecaster for this path."""
-        if isinstance(self.forecaster, GBMForecaster):
-            nodes = set(path[1:])
-            self.forecaster.traffic_ahead = float(sum(1 for p in planned if nodes & set(p.eta_by_node)))
-            self.forecaster.local_hour = self.local_hour(t_s)
-        return self.forecaster.predict_eta(path, t_s, vehicle_type)
+        return self._eta(path, t_s, planned, None, observed)
 
-    def suggest_live(
-        self,
-        flight: FlightPlan,
-        from_node: str,
-        vehicle_type: VehicleType,
-        t_s: float,
-        planned: list[FlightPlan],
-        speed_mps: float | None = None,
-    ):
-        """A1's en-route comparison (``A1Advisor.suggest``) for a flight that is not a simulated aircraft."""
-        if from_node not in flight.path:
-            return None  # off its route: the off-route path handles it
-        rest = flight.path[flight.path.index(from_node) + 1 :]
-        ac = SimpleNamespace(
-            active_flight=flight,
-            vehicle_type=vehicle_type,
-            legs=[SimpleNamespace(end_node=n) for n in rest],
-            leg_index=0,
-            velocity_mps=speed_mps,  # A1Advisor.suggest passes it to the forecaster (in-flight query)
-        )
-        return self.suggest(cast(Any, ac), from_node, t_s, planned)
+
+NAMES = ("cv", "aerolink-gbm")
+FALLBACK = "cv"
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class ModelRegistry:
+    """The two forecasters, each loaded once. ``default()`` falls back to ``cv`` (one logged warning) when the
+    configured model cannot be loaded. ``settings.model_dir`` holds ``aerolink-gbm/``."""
+
+    def __init__(self, network: Network, settings: Settings):
+        self.network = network
+        self.settings = settings
+        self._locks = {n: threading.Lock() for n in NAMES}
+        self._forecasters: dict[str, Forecaster] = {}
+        self.info: dict[str, dict[str, Any]] = {}
+
+    def get(self, name: str) -> Forecaster:
+        if name not in NAMES:
+            raise ValueError(f"unknown forecaster {name!r}; choose from {list(NAMES)}")
+        if name not in self._forecasters:
+            with self._locks[name]:
+                if name not in self._forecasters:
+                    self._load(name)
+        return self._forecasters[name]
+
+    def _load(self, name: str) -> None:
+        info: dict[str, Any] = {"name": name, "version": name, "sha256": None}
+        if name == "cv":
+            fc: Forecaster = CVForecaster(self.network)
+        else:
+            mdir = self.settings.model_dir / "aerolink-gbm"
+            fc = GBMForecaster.load(self.network, mdir)
+            try:
+                manifest = json.loads((mdir / "manifest.json").read_text())
+            except (OSError, ValueError):
+                manifest = {}
+            info["version"] = str(manifest.get("sha256") or sha256_of(mdir / "model.joblib"))[:12]
+            info["sha256"] = manifest.get("sha256")
+        self._forecasters[name] = fc
+        self.info[name] = info
+
+    def default(self, name: str | None = None) -> Forecaster:
+        name = name or self.settings.forecaster
+        if name not in NAMES:
+            raise ValueError(f"unknown forecaster {name!r}; choose from {list(NAMES)}")
+        try:
+            return self.get(name)
+        except Exception as e:  # noqa: BLE001 - missing, corrupt or incompatible model file
+            log.warning(
+                "forecaster %s cannot be loaded (%s); falling back to %s",
+                name,
+                f"{e.__class__.__name__}: {e}"[:200],
+                FALLBACK,
+            )
+            return self.get(FALLBACK)
 
 
 class Planner:
@@ -141,22 +214,18 @@ class Planner:
         settings: Settings,
         forecaster: Forecaster | None = None,
         registry: ModelRegistry | None = None,
-        llm: Callable[..., str] | None = None,
     ):
         self.network = network
         self.settings = settings
-        self.method: Method = "classical" if settings.method == "classical" else "aerolink"
+        if settings.method not in ("shortest", "aerolink"):
+            raise ValueError(f"unknown route method {settings.method!r}: expected 'shortest' or 'aerolink'")
+        self.method: Method = settings.method
         self.registry = registry or ModelRegistry(network, settings)
-        self.forecaster: Forecaster = forecaster or self.registry.get(settings.forecaster)
-        self.adsb: Any = None  # set by the app when the live ADS-B feed runs
+        self.forecaster: Forecaster = forecaster or self.registry.default(settings.forecaster)
+        self.live: LiveState | None = None  # the runtime's live tracks; set by Runtime
         self.lock = threading.RLock()  # engines keep per-request context, so planning is serialised
-        self.b1 = B1Advisor(network)
         self._engines: dict[int, LiveAeroLinkAdvisor] = {}
         self.names = {nid: p.get("name", nid) for nid, p in network.nodes.items()}
-        # The LLM only writes summaries and only when configured; tests inject a stub.
-        self.llm: Callable[..., str] | None = llm or (
-            call_llm if settings.llm_base_url and settings.llm_model else None
-        )
 
     # --- forecaster and engines -------------------------------------------------------------
     def set_forecaster(self, name: str) -> None:
@@ -167,31 +236,33 @@ class Planner:
     def engine(self) -> LiveAeroLinkAdvisor:
         key = id(self.forecaster)
         if key not in self._engines:
-            self._engines[key] = LiveAeroLinkAdvisor(
-                self.network, self.forecaster, ABLATIONS[SUGGESTION_ENGINE], demand=self.registry.demand
-            )
-        elif self._engines[key].demand is None and self.registry.demand is not None:
-            self._engines[key].demand = self.registry.demand  # demand finished loading after the engine was built
-        self._engines[key].adsb = self.adsb  # the feed starts after the planner exists
+            self._engines[key] = LiveAeroLinkAdvisor(self.network, self.forecaster, AeroLinkConfig())
         return self._engines[key]
 
     @property
-    def loaded_models(self) -> list[dict[str, Any]]:
-        return self.registry.describe()
+    def degraded(self) -> bool:
+        return (
+            self.method == "aerolink"
+            and self.settings.forecaster == "aerolink-gbm"
+            and self.forecaster.name != "aerolink-gbm"
+        )
+
+    @property
+    def model_version(self) -> str:
+        return str(self.registry.info.get(self.forecaster.name, {}).get("version", self.forecaster.name))
 
     # --- origin snapping -------------------------------------------------------------------
-    def snap(self, lat: float, lon: float, vehicle_type: VehicleType) -> str | None:
-        """Nearest node this vehicle type may start from, within the snap radius.
+    def snap(self, lat: float, lon: float) -> str | None:
+        """Nearest node an aircraft may start from, within the snap radius.
 
-        Waypoints, or landing sites that serve the type (a medical aircraft never starts
-        from an eVTOL-only site). A first cut of ARCHITECTURE §12.2's constraint-checked
+        Waypoints, or landing sites an aircraft can be sent to. A first cut of ARCHITECTURE §12.2's constraint-checked
         connector: the straight hop to the node is not checked against no-go airspace yet.
         """
         best, best_d = None, self.settings.snap_radius_m
         for nid, props in self.network.nodes.items():
             if "lat" not in props or self.network.graph.degree(nid) == 0:
                 continue
-            if "waypoint" not in props.get("types", []) and vehicle_type not in self.network.serves(nid):
+            if "waypoint" not in props.get("types", []) and SERVED_TYPE not in self.network.serves(nid):
                 continue
             d = distance_m(lat, lon, props["lat"], props["lon"])
             if d <= best_d:
@@ -199,7 +270,7 @@ class Planner:
         return best
 
     def nearest_node(self, lat: float, lon: float) -> str:
-        """Nearest connected node (what ``AeroLinkAdvisor.recalculate`` uses as the new origin)."""
+        """Nearest connected node."""
         k = math.cos(math.radians(lat))
         return min(
             (n for n in self.network.nodes if self.network.graph.degree(n) > 0),
@@ -213,15 +284,10 @@ class Planner:
 
     # --- traffic -------------------------------------------------------------------------
     def traffic(self, planned: Iterable[FlightPlan], t_s: float | None = None) -> TrafficForecast:
-        """Planned flights plus, for AeroLink, demand-expected flights (next 30 min) and off-route mass."""
-        plans = list(planned)
-        if self.method == "aerolink":
-            t = datetime.now(UTC).timestamp() if t_s is None else t_s
-            with self.lock:
-                return self.engine._traffic(plans, t)
-        return forecast_traffic(plans, self.b1_capacities())
+        """The traffic forecast from the planned flights (both methods read the same picture)."""
+        return forecast_traffic(list(planned), self.capacities())
 
-    def b1_capacities(self) -> dict[str, int]:
+    def capacities(self) -> dict[str, int]:
         return self.engine._capacities()
 
     @staticmethod
@@ -233,117 +299,22 @@ class Planner:
         order = {"low": 0, "moderate": 1, "heavy": 2}
         return max((self.level(forecast, n, t_s) for n in (u, v)), key=order.__getitem__)
 
-    def cones(self, flights: list[tuple[str, str, str, FlightPlan]], t0: float) -> list[dict[str, Any]]:
-        """Where each planned flight is expected to be at +0..+45 min, with an uncertainty range.
+    def _engine_extras(self, t_s: float) -> dict[str, Any]:
+        """The live inputs of the engine call: what the aircraft in the air were recently seen flying on each corridor
+        (``observed=``, built from ``Runtime.live`` on the same clock as ``t_s``). Nothing is passed with no tracks."""
+        if self.live is None:
+            return {}
+        fixes = {a: list(t.history) for a, t in list(self.live.tracks.items()) if t.history}  # a copy: the loop writes
+        if not fixes:
+            return {}
+        return {"observed": build_observation(self.network, fixes, t_s)}
 
-        Position along the route from the planned ETAs; p10/p90 are how far behind/ahead it could
-        be, using the same spread as the traffic forecast (8 % of the time left, at least 30 s).
-        """
-        out = []
-        for aircraft_id, status, vehicle_type, plan in flights:
-            times = self._leg_times(plan)
-            steps = []
-            for m in CONE_STEPS_MIN:
-                t = t0 + m * 60.0
-                spread = max(30.0, (times[-1] - t) * 0.08)
-                steps.append(
-                    {
-                        "min": m,
-                        "p10": self._position_at(plan.path, times, t - spread),
-                        "p50": self._position_at(plan.path, times, t),
-                        "p90": self._position_at(plan.path, times, t + spread),
-                    }
-                )
-            out.append(
-                {
-                    "aircraft_id": aircraft_id,
-                    "flight_id": str(plan.flight_id),
-                    "status": status,
-                    "vehicle_type": vehicle_type,
-                    "path": plan.path,
-                    "steps": steps,
-                }
-            )
-        return out
-
-    @staticmethod
-    def cone_polygon(steps: list[dict[str, Any]], min_half_width_m: float = 100.0) -> list[list[float]]:
-        """A closed [lon, lat] ring around a cone's steps: a ribbon that widens with the p10-p90 spread.
-
-        The p10/p90 positions lie on the route, so the ribbon's width is the along-route spread
-        (at least ``min_half_width_m``) laid out across the direction of travel.
-        """
-        ref_lat = steps[0]["p50"][0]
-        kx = 111_320.0 * math.cos(math.radians(ref_lat))
-        centre = [(st["p50"][1] * kx, st["p50"][0] * 111_320.0) for st in steps]
-        left, right = [], []
-        for i, (x, y) in enumerate(centre):
-            (x0, y0), (x1, y1) = centre[max(0, i - 1)], centre[min(len(centre) - 1, i + 1)]
-            norm = math.hypot(x1 - x0, y1 - y0) or 1.0
-            nx, ny = -(y1 - y0) / norm, (x1 - x0) / norm
-            a, b = steps[i]["p10"], steps[i]["p90"]
-            w = max(min_half_width_m, 0.5 * distance_m(a[0], a[1], b[0], b[1]))
-            left.append((x + nx * w, y + ny * w))
-            right.append((x - nx * w, y - ny * w))
-        ring = [*left, *reversed(right)]
-        ring.append(ring[0])
-        return [[round(x / kx, 5), round(y / 111_320.0, 5)] for x, y in ring]
-
-    @staticmethod
-    def _leg_times(plan: FlightPlan) -> list[float]:
-        times = [plan.departure_time]
-        for n in plan.path[1:]:
-            times.append(max(times[-1], plan.eta_by_node.get(n, times[-1])))
-        return times
-
-    def _position_at(self, path: list[str], times: list[float], t: float) -> list[float]:
-        """[lat, lon] on the corridor geometry at time t (clamped to the route's ends)."""
-        if t <= times[0] or len(path) < 2:
-            n = self.network.nodes[path[0]]
-            return [round(n["lat"], 5), round(n["lon"], 5)]
-        for i in range(1, len(path)):
-            if t <= times[i]:
-                f = (t - times[i - 1]) / max(1e-6, times[i] - times[i - 1])
-                return self._along_edge(path[i - 1], path[i], f)
-        n = self.network.nodes[path[-1]]
-        return [round(n["lat"], 5), round(n["lon"], 5)]
-
-    def _along_edge(self, u: str, v: str, f: float) -> list[float]:
-        pts = self.network.edge_between(u, v).oriented_geometry(u)  # (lon, lat)
-        seg = [distance_m(a[1], a[0], b[1], b[0]) for a, b in zip(pts, pts[1:], strict=False)]
-        target, run = f * sum(seg), 0.0
-        for (a, b), d in zip(zip(pts, pts[1:], strict=False), seg, strict=False):
-            if run + d >= target and d > 0:
-                w = (target - run) / d
-                return [round(a[1] + w * (b[1] - a[1]), 5), round(a[0] + w * (b[0] - a[0]), 5)]
-            run += d
-        return [round(pts[-1][1], 5), round(pts[-1][0], 5)]
-
-    def predict_arrival(
-        self, flight: FlightPlan, vehicle_type: VehicleType, planned: list[FlightPlan], from_node: str, t_s: float
-    ) -> tuple[float, float, float]:
-        """(p10, p50, p90) arrival at the destination, waits included, given everyone else's flights.
-
-        This is what changes when other traffic appears on a shared pad or junction.
-        """
-        path = (
-            [from_node, *flight.path[flight.path.index(from_node) + 1 :]] if from_node in flight.path else flight.path
-        )
-        with self.lock:
-            if self.method == "aerolink":
-                eng = self.engine
-                eng.snapshot = planned
-                pred = eng.etas(path, t_s, vehicle_type, planned)
-                o = eng._score(path, pred, vehicle_type, t_s, eng._traffic(planned, t_s), planned)
-                wait = o.predicted_pad_wait_s + o.predicted_junction_wait_s
-                return o.eta_window_s[0] + wait, o.eta_s + wait, o.eta_window_s[1] + wait
-            b = self.b1._score(path, vehicle_type, t_s, planned)
-            wait = b.predicted_pad_wait_s + b.predicted_junction_wait_s
-            return b.eta_window_s[0] + wait, b.eta_s + wait, b.eta_window_s[1] + wait
+    def _cruise_s(self, path: list[str]) -> float:
+        return self.network.route_length_m(path) / VEHICLE.cruise_speed_mps
 
     # --- options --------------------------------------------------------------------------------
     def _options(
-        self, origin: str, destination: str, vt: VehicleType, t_s: float, planned: list[FlightPlan]
+        self, origin: str, destination: str, t_s: float, planned: list[FlightPlan], extras: dict[str, Any]
     ) -> list[Option]:
         with self.lock:
             if self.method == "aerolink":
@@ -359,136 +330,181 @@ class Planner:
                         o.cost_terms["mu"],
                         cast(TrafficLevel, o.traffic),
                     )
-                    for o in eng.request_routes(origin, destination, vt, t_s, planned)
+                    for o in eng.request_routes(origin, destination, t_s, planned, **extras)
                 ]
             forecast = self.traffic(planned, t_s)
+            paths = self.network.shortest_paths(origin, destination, k=3)
+            costs = sorted((self._cruise_s(p), i, p) for i, p in enumerate(paths))  # shortest first
             return [
                 Option(
-                    o.path,
-                    o.eta_s,
-                    o.predicted_pad_wait_s + o.predicted_junction_wait_s,
+                    p,
+                    t_s + cruise,
                     0.0,
-                    o.reason,
                     0.0,
-                    self.level(forecast, destination, o.eta_s),
+                    f"cruise {cruise:.0f}s",
+                    0.0,
+                    self.level(forecast, destination, t_s + cruise),
                 )
-                for o in self.b1.request_routes(origin, destination, vt, t_s, planned=planned)
+                for cruise, _, p in costs
             ]
 
-    def _base(self, request_id: UUID, aircraft_id: str, now: datetime, revision: int) -> dict[str, Any]:
-        return dict(
-            schema_version=SCHEMA_VERSION,
-            message_id=uuid4(),
-            request_id=request_id,
-            aircraft_id=aircraft_id,
-            revision=revision,
-            method=self.method,
-            forecast_time=now,
-            expires_at=now + timedelta(seconds=RESPONSE_TTL_S),
-            forecaster=self.forecaster.name if self.method == "aerolink" else "none",
-            graph_version=self.settings.graph_version,
-            constraints_cycle=self.settings.constraints_cycle,
-        )
-
-    @staticmethod
-    def _no_route(base: dict[str, Any], reason: str) -> RouteResponse:
-        return RouteResponse(**base, status="no_route", summary=None, reason=reason[:200], routes=[])
-
-    def plan(
+    # --- contracts v5 route response (the shape EPIC-04 serves) ------------------------------------------
+    def plan_v5(
         self,
         *,
         request_id: UUID,
         aircraft_id: str,
-        vehicle_type: VehicleType,
         origin: str | None,
         destination: str,
         now: datetime,
         planned: list[FlightPlan],
-        revision: int = 0,
-        note: str | None = None,
-    ) -> RouteResponse:
-        t_s = now.timestamp()
-        base = self._base(request_id, aircraft_id, now, revision)
-        if destination not in self.network.nodes:
-            return self._no_route(base, f"unknown destination {destination}")
-        if vehicle_type not in self.network.serves(destination):
-            return self._no_route(base, f"{destination} does not serve {vehicle_type} aircraft")
-        if origin is None:
-            return self._no_route(base, "no position fix within range of the corridor network")
-        if origin == destination:
-            return self._no_route(base, "already at the destination")
-        options = self._options(origin, destination, vehicle_type, t_s, planned)
-        if not options:
-            return self._no_route(base, f"no corridor path from {origin} to {destination}")
-        return self._respond(base, options, vehicle_type, t_s, planned, note)
+    ) -> v5.RouteResponse:
+        """Ranked route options as a contracts-v5 ``route-response``: the engine's cost terms mapped to the contract.
 
-    def _respond(
-        self,
-        base: dict[str, Any],
-        options: list[Option],
-        vt: VehicleType,
-        t_s: float,
-        planned: list[FlightPlan],
-        note: str | None = None,
-    ) -> RouteResponse:
-        routes = []
-        forecast = self.traffic(planned, t_s)  # per-leg levels at each leg's arrival time (U-API §1)
-        for rank, o in enumerate(options[:3], start=1):
-            est = max(0.0, o.eta_s - t_s)
-            risk = min(1.0, max(0.0, o.risk))
-            etas = self._etas(o.path, t_s, vt, planned)
-            eta_s = {e.node: e.eta_p50.timestamp() for e in etas}
-            routes.append(
-                Route(
-                    route_id=uuid4(),
-                    rank=rank,
-                    label="fastest" if rank == 1 else "alternative",
-                    distance_m=self.network.route_length_m(o.path),
-                    est_time_s=est,
-                    expected_wait_s=o.wait_s,
-                    bunching_risk=risk,
-                    traffic=o.traffic,
-                    cost_terms=CostTerms(est_time_s=est, expected_wait_s=o.wait_s, mu=o.mu, bunching_risk=risk),
-                    reason=(o.reason or "shortest corridor path")[:200],
-                    eta=etas,
-                    waypoints=self._waypoints(o.path),
-                    segments=[
-                        Segment.model_validate(seg)
-                        for seg in route_segments(o.path, eta_s, lambda u, v, t: self.edge_levels(forecast, u, v, t))
-                    ],
-                )
-            )
-        resp = RouteResponse(**base, status="ok", summary=None, reason=None, routes=routes)
-        text = template_summary(resp.model_dump(mode="json"), self.names)  # template first: never delays options
-        if note:
-            text = f"{note} {text}"
-        return resp.model_copy(update={"summary": text[:400]})
-
-    def llm_revision(self, resp: RouteResponse) -> RouteResponse | None:
-        """The same options with an LLM summary that passed the number check, as the next revision.
-
-        None when no LLM is configured or its text was rejected (the template already went out).
+        ``cost.travel_time_s`` is T (cruise time plus predicted waits), ``cost.congestion_penalty`` is the engine's
+        ``bunching_risk`` (P), ``cost.lambda`` its ``mu_risk_s`` and ``cost.total`` is C = T + lambda * P. The
+        shortest-path baseline is always among the options and marked ``is_shortest``; the first option is the
+        recommended one. ``degraded`` is true when the ``cv`` fallback stood in for the configured forecaster.
         """
-        if self.llm is None or resp.status != "ok":
-            return None
-        s = summarize(resp.model_dump(mode="json"), self.names, llm=self.llm)
-        if s.source != "llm":
-            return None
-        return resp.model_copy(
-            update={
-                "summary": s.text,
-                "revision": resp.revision + 1,
-                "message_id": uuid4(),
-                "forecast_time": resp.forecast_time,
-            }
+        t_s = now.timestamp()
+        degraded = (
+            self.method == "aerolink"
+            and self.settings.forecaster == "aerolink-gbm"
+            and self.forecaster.name != "aerolink-gbm"
+        )
+        base: dict[str, Any] = dict(
+            schema_version=v5.SCHEMA_VERSION,
+            message_id=uuid4(),
+            request_id=request_id,
+            aircraft_id=aircraft_id,
+            method=self.method,
+            forecast_time=now,
+            forecaster=self.forecaster.name if self.method == "aerolink" else "cv",
+            degraded=degraded,
+            graph_version=self.settings.graph_version,
+            constraints_cycle=self.settings.constraints_cycle,
         )
 
-    def _etas(self, path: list[str], t_s: float, vt: VehicleType, planned: list[FlightPlan]) -> list[Eta]:
+        def no_route(reason: str) -> v5.RouteResponse:
+            return v5.RouteResponse(**base, status="no_route", reason=reason[:200], options=[])
+
+        if destination not in self.network.nodes:
+            return no_route(f"unknown destination {destination}")
+        if SERVED_TYPE not in self.network.serves(destination):
+            return no_route(f"{destination} is not a site an aircraft can fly to")
+        if origin is None:
+            return no_route("no position fix within range of the corridor network")
+        if origin == destination:
+            return no_route("already at the destination")
+        extras = self._engine_extras(t_s)  # built once: the options and the ETAs shown see the same observation
+        options = self._options(origin, destination, t_s, planned, extras)
+        if not options:
+            return no_route(f"no corridor path from {origin} to {destination}")
+        shortest = self.network.shortest_paths(origin, destination, k=1)[0]
+        if all(o.path != shortest for o in options):  # the baseline is always offered, ranked wherever it falls
+            cruise = self._cruise_s(shortest)
+            baseline = Option(shortest, t_s + cruise, 0.0, 0.0, f"cruise {cruise:.0f}s", 0.0, "low")
+            options = [*options[:2], baseline]
+        built = [
+            self._option_v5(o, t_s, planned, extras, is_recommended=i == 0, is_shortest=o.path == shortest)
+            for i, o in enumerate(options[:3])
+        ]
+        texts = self._explanations(options[:3], built, t_s)
+        return v5.RouteResponse(
+            **base,
+            status="ok",
+            reason=None,
+            options=[o.model_copy(update={"explanation": texts[i]}) for i, o in enumerate(built)],
+        )
+
+    def _option_v5(
+        self,
+        o: Option,
+        t_s: float,
+        planned: list[FlightPlan],
+        extras: dict[str, Any],
+        *,
+        is_recommended: bool,
+        is_shortest: bool,
+    ) -> v5.RouteOption:
+        etas = self._etas(o.path, t_s, planned, extras)
+        at = {o.path[0]: t_s} | {e.node: e.eta_p50.timestamp() for e in etas}
+        dest = etas[-1]
+        wait = o.wait_s
+        risk = min(1.0, max(0.0, o.risk))
+        travel = max(0.0, o.eta_s - t_s) + wait
+        forecast = self.traffic(planned, t_s)
+        segments = []
+        for u, w in zip(o.path, o.path[1:], strict=False):
+            ends = [(n, at[n]) for n in (u, w) if n in at]
+            levels = [self.level(forecast, n, t) for n, t in ends]
+            expected = max(
+                (forecast.bins[n].p50_arrivals.get(int(t // 60.0), 0.0) for n, t in ends if n in forecast.bins),
+                default=0.0,
+            )
+            segments.append(
+                v5.SegmentCongestion(
+                    from_=u,
+                    to=w,
+                    enter_at=ts(at[u]),
+                    level=max(levels, key=("low", "moderate", "heavy").index) if levels else "low",
+                    expected_aircraft=round(expected, 3),
+                )
+            )
+        return v5.RouteOption(
+            option_id=uuid4(),
+            is_recommended=is_recommended,
+            is_shortest=is_shortest,
+            distance_m=self.network.route_length_m(o.path),
+            path=o.path,
+            waypoints=self._waypoints(o.path),
+            eta=v5.EtaWindow(
+                time=ts(dest.eta_p50.timestamp() + wait),
+                p10=ts(dest.eta_p10.timestamp() + wait),
+                p90=ts(dest.eta_p90.timestamp() + wait),
+            ),
+            cost=v5.Cost(travel_time_s=travel, congestion_penalty=risk, lambda_=o.mu, total=travel + o.mu * risk),
+            segments=segments,
+            explanation="pending",
+        )
+
+    def _explanations(self, options: list[Option], built: list[v5.RouteOption], t_s: float) -> list[str]:
+        """Deterministic template text per option (PLAN-Simplify D13). The recommended option's text is the
+        pinned route summary; the others say how they compare with it."""
+
+        def view(o: Option) -> dict[str, Any]:
+            return {
+                "est_time_s": max(0.0, o.eta_s - t_s),
+                "expected_wait_s": o.wait_s,
+                "traffic": o.traffic,
+                "eta": [{"node": o.path[-1]}],
+            }
+
+        def minutes(o: v5.RouteOption) -> int:
+            return round(o.cost.travel_time_s / 60)
+
+        out = [template_summary({"routes": [view(o) for o in options[:2]]}, self.names)]
+        best = built[0]
+        for o, opt in zip(built[1:], options[1:], strict=False):
+            label = "Shortest path" if o.is_shortest else "Alternative"
+            place = self.names.get(o.path[-1], o.path[-1])
+            text = f"{label}: about {minutes(o)} min to {place}, {opt.traffic} traffic."
+            diff = minutes(o) - minutes(best)
+            if diff > 0:
+                text += f" It takes {diff} min longer than the recommended route."
+            elif diff < 0:
+                text += f" It is {-diff} min quicker but has a higher bunching risk."
+            else:
+                text += " It takes about as long as the recommended route."
+            out.append(text)
+        return out
+
+    def _etas(self, path: list[str], t_s: float, planned: list[FlightPlan], extras: dict[str, Any]) -> list[Eta]:
         with self.lock:
             if self.method == "aerolink":
-                pred = self.engine.etas(path, t_s, vt, planned)
-            else:  # classical navigation has no learned ETA: constant cruise speed
-                pred = self.registry.get("cv").predict_eta(path, t_s, vt)
+                pred = self.engine.etas(path, t_s, planned, **extras)
+            else:  # the shortest-path baseline has no learned ETA: constant cruise speed
+                pred = self.registry.get("cv").predict_eta(path, t_s)
         return [
             Eta(node=e.node, eta_p10=ts(e.eta_p10), eta_p50=ts(e.eta_p50), eta_p90=ts(e.eta_p90))
             for e in pred.etas
@@ -506,179 +522,37 @@ class Planner:
                 out.append((lat, lon, alt))
         return out
 
-    def eta_by_node(self, route: Route) -> dict[str, float]:
-        return {e.node: e.eta_p50.timestamp() for e in route.eta}
+    def option_for_path(self, path: list[str], t_s: float, planned: list[FlightPlan]) -> v5.RouteOption:
+        """A route option for a path somebody already flies (a simulated aircraft's plan), scored like the others."""
+        shortest = self.network.shortest_paths(path[0], path[-1], k=1)[0]
+        cruise = self._cruise_s(path)
+        extras = self._engine_extras(t_s)
+        eta = self._etas(path, t_s, planned, extras)[-1].eta_p50.timestamp()
+        o = Option(path, max(eta, t_s + cruise), 0.0, 0.0, f"cruise {cruise:.0f}s", 0.0, "low")
+        built = self._option_v5(o, t_s, planned, extras, is_recommended=False, is_shortest=path == shortest)
+        text = f"Flown route: about {round(built.cost.travel_time_s / 60)} min to {self.names.get(path[-1], path[-1])}."
+        return built.model_copy(update={"explanation": text})
 
-    def etas_for_path(
-        self, path: list[str], t_s: float, vt: VehicleType, planned: list[FlightPlan]
-    ) -> dict[str, float]:
-        """p50 ETA per node of a path the caller already flies (a simulated aircraft's plan)."""
-        return {e.node: e.eta_p50.timestamp() for e in self._etas(path, t_s, vt, planned)}
-
-    # --- en route -----------------------------------------------------------------------------------
-    def suggest(
-        self,
-        aircraft_id: str,
-        from_node: str,
-        vehicle_type: VehicleType,
-        planned: list[FlightPlan],
-        flight: FlightPlan | None = None,
-        revision: int = 1,
-        now: datetime | None = None,
-        speed_mps: float | None = None,
-    ) -> RouteResponse | None:
-        """A better route for an active flight, or None.
-
-        ``planned`` are everyone else's flights (the aircraft does not queue behind itself).
-        Classical navigation makes no suggestions after departure (ARCHITECTURE §6.7).
-        """
-        if self.method != "aerolink" or flight is None:
-            return None
-        now = now or datetime.now(UTC)
-        t_s = now.timestamp()
-        with self.lock:
-            eng = self.engine
-            eng.snapshot = planned
-            if eng.suggest_live(flight, from_node, vehicle_type, t_s, planned, speed_mps) is None:
-                return None
-        options = self._options(from_node, flight.destination_node, vehicle_type, t_s, planned)
-        if not options:
-            return None
-        base = self._base(flight.request_id, aircraft_id, now, revision)
-        return self._respond(base, options, vehicle_type, t_s, planned, note="Better route found.")
-
-    def alternatives(
-        self,
-        *,
-        flight: FlightPlan,
-        aircraft_id: str,
-        vehicle_type: VehicleType,
-        from_node: str,
-        planned: list[FlightPlan],
-        revision: int,
-        now: datetime,
-    ) -> RouteResponse | None:
-        """The route engine's options from ``from_node`` to the flight's destination, for ATC reroute proposals.
-
-        The same engine and response shape as ``suggest``, but without its >=10 % gate: a proposal can be made
-        to avoid a predicted conflict even when the route is not much faster. Nothing is applied here.
-        """
-        t_s = now.timestamp()
-        if from_node == flight.destination_node:
-            return None
-        options = self._options(from_node, flight.destination_node, vehicle_type, t_s, planned)
-        if not options:
-            return None
-        base = self._base(flight.request_id, aircraft_id, now, revision)
-        return self._respond(base, options, vehicle_type, t_s, planned, note="Alternative route on predicted traffic.")
-
-    # --- off route ------------------------------------------------------------------------------------
-    def arrival_window(self, path: list[str], vt: VehicleType, t0: float) -> tuple[float, float] | None:
-        """(p50, p90) arrival at the destination as predicted at ``t0``: the schedule check's reference."""
-        gbm = self.registry.get("aerolink-gbm") if self.registry.loaded("aerolink-gbm") else None
-        if gbm is None:
-            return None
-        with self.lock:
-            e = gbm.predict_eta(path, t0, vt).etas[-1]
-        return e.eta_p50, e.eta_p90
-
-    def detect_off_route(
-        self,
-        path: list[str],
-        vt: VehicleType,
-        times: list[float],
-        track: list[tuple[float, float, float]],
-        window: tuple[float, float] | None,
-    ) -> bool | None:
-        """AeroLink's off-route rule on the live track; None when it cannot be evaluated (no models/data)."""
-        models, gbm = (
-            self.registry.offroute,
-            self.registry.get("aerolink-gbm") if self.registry.loaded("aerolink-gbm") else None,
-        )
-        if models is None or gbm is None or len(times) < 40:
-            return None
-        t_in = np.asarray(times, dtype=float)
-        xyz_in = np.asarray(track, dtype=float)
-        t = np.floor(t_in[0]) + np.arange(int(t_in[-1] - np.floor(t_in[0])) + 1, dtype=float)  # 1 Hz grid
-        xyz = np.column_stack([np.interp(t, t_in, xyz_in[:, k]) for k in range(3)])
-        graphs = [graph_context(self.network, path, float(p[0]), float(p[1]))[0] for p in xyz]
-        det = detect(
-            xyz, t, route_polyline(self.network, path), graphs, gbm, models, vt,
-            vehicle_cfg(vt).cruise_speed_mps, window,
-        )  # fmt: skip
-        return bool(det.ai[-1])
-
-    def classical_off_route(
-        self, path: list[str], lat: float, lon: float, now_s: float, eta_dest_s: float | None
-    ) -> bool:
-        """B1's fixed rule (ARCHITECTURE §6.6): > 300 m from the route, or past the ±60 s arrival window."""
-        cfg = self.b1.cfg
-        best = cross_track_m(lat, lon, route_polyline(self.network, path))
-        if best > cfg.off_route_distance_m:
-            return True
-        # Early arrival cannot be seen before it happens; a late one is: still flying after the window.
-        return eta_dest_s is not None and now_s > eta_dest_s + cfg.eta_window_s
-
-    def mark_off_route(self, aircraft_id: str, lat: float, lon: float, speed_mps: float) -> None:
-        with self.lock:
-            self.engine.off_route[aircraft_id] = (lat, lon, speed_mps)
-
-    def clear_off_route(self, aircraft_id: str) -> None:
-        with self.lock:
-            for eng in self._engines.values():
-                eng.off_route.pop(aircraft_id, None)
-
-    def recalculate(
-        self,
-        *,
-        flight: FlightPlan,
-        aircraft_id: str,
-        vehicle_type: VehicleType,
-        lat: float,
-        lon: float,
-        planned: list[FlightPlan],
-        revision: int,
-        now: datetime,
-        speed_mps: float | None = None,
-    ) -> tuple[RouteResponse, str] | None:
-        """Fresh options from the aircraft's position (``AeroLinkAdvisor.recalculate``), as a route-response."""
-        t_s = now.timestamp()
-        if self.method != "aerolink":  # classical: B1's options from the nearest node, same response shape
-            origin = self.nearest_node(lat, lon)
-            options = self._options(origin, flight.destination_node, vehicle_type, t_s, planned)
-            if not options:
-                return None
-            base = self._base(flight.request_id, aircraft_id, now, revision)
-            resp = self._respond(
-                base, options, vehicle_type, t_s, planned, note="Off route: recalculated from your position."
-            )
-            return resp, options[0].path[0]
-        with self.lock:
-            eng = self.engine
-            eng.snapshot = planned
-            mine = eng.off_route.pop(aircraft_id, None)  # an aircraft does not queue behind its own shadow
-            try:
-                opts = eng.recalculate(
-                    str(flight.flight_id),
-                    lat,
-                    lon,
-                    flight.destination_node,
-                    vehicle_type,
-                    t_s,
-                    current_speed_mps=speed_mps,
+    def edge_traffic(self, planned: list[FlightPlan], t_s: float) -> list[v5.EdgeTraffic]:
+        """Per corridor edge: the level now, in 15 and in 30 minutes (the busier of its two ends)."""
+        forecast = self.traffic(planned, t_s)
+        out = []
+        for (a, b), edge in sorted(self.network.edges.items()):
+            if a > b or edge.kind != "corridor":
+                continue
+            out.append(
+                v5.EdgeTraffic(
+                    edge=f"{a}->{b}",
+                    now=self.edge_levels(forecast, a, b, t_s),
+                    in_15_min=self.edge_levels(forecast, a, b, t_s + 900),
+                    in_30_min=self.edge_levels(forecast, a, b, t_s + 1800),
                 )
-            finally:
-                if mine is not None:
-                    eng.off_route[aircraft_id] = mine
-            if not opts:
-                return None
-            options = [
-                Option(o.path, o.eta_s, o.predicted_pad_wait_s + o.predicted_junction_wait_s, o.bunching_risk,
-                       o.reason, o.cost_terms["mu"], cast(TrafficLevel, o.traffic))
-                for o in opts
-            ]  # fmt: skip
-        base = self._base(flight.request_id, aircraft_id, now, revision)
-        resp = self._respond(
-            base, options, vehicle_type, t_s, planned, note="Off route: recalculated from your position."
-        )
-        return resp, options[0].path[0]
+            )
+        return out[:200]
+
+
+def option_eta_by_node(option: v5.RouteOption) -> dict[str, float]:
+    """Node -> unix seconds the aircraft reaches it, from the option's segments and arrival time."""
+    out = {seg.from_: seg.enter_at.timestamp() for seg in option.segments}
+    out[option.path[-1]] = option.eta.time.timestamp()
+    return out

@@ -1,86 +1,155 @@
-"""ATC operator login (G2, ARCHITECTURE §13.4).
+"""Ops login: two fixed users, ``Admin`` and ``Judge``, with the same access. Their passwords are secret.
 
-Operators sign in to the operations dashboard with a username and password; pilots never do (they pair a screen
-to a unit by scanning its QR code, see ``pairing.py``). Accounts are made with ``python -m aerolink.service.operators``.
+The backend never sees a password except at login and never stores one: it reads two scrypt **hashes** from the
+environment (``OPS_ADMIN_PASSWORD_HASH``, ``OPS_JUDGE_PASSWORD_HASH``). The hash is written as exactly
+``scrypt:<salt_hex>:<hash_hex>`` (no ``$``, which Docker Compose would interpolate in an env file). Make one with::
+
+    python -m aerolink.service.auth hash            # prompts twice (hidden input), prints only the hash
+    printf '%s\\n' "$PW" | python -m aerolink.service.auth hash --stdin    # one line from stdin, no prompt
+
+A user whose hash is unset or malformed cannot log in (the same 401 as a wrong password); ``/readyz`` lists who can.
 
 ``POST /api/auth/login``  ``{username, password}`` -> 200 ``{username, name, expires_at}`` and the cookie
-``aerolink_ops`` (HTTP-only, SameSite=Strict, Secure unless ``AEROLINK_COOKIE_SECURE=0``, 12 h). Any failure (unknown
-user, wrong password, disabled account) is the same 401 ``invalid_login``: the answer never says which part was wrong.
-Wrong attempts are limited per username (5 per 60 s) and per client address (20 per 60 s): 429 ``too_many_attempts``.
-``POST /api/auth/logout``  ends the session and clears the cookie (always 200).
-``GET /api/auth/me``  -> ``{username, name, expires_at}`` or 401 ``session_required``. Caddy also calls it
-(``forward_auth``) to let a logged-in operator reach the read-only endpoints the dashboard shares with the web map
-without the basic-auth prompt.
+``aerolink_ops`` (HTTP-only, SameSite=Strict, Secure unless ``AEROLINK_COOKIE_SECURE=0``, 12 h). Any failure is the same
+401 ``invalid_login``. Wrong attempts are limited per username (5 per 60 s) and per client address (20 per 60 s):
+429 ``too_many_attempts``. ``POST /api/auth/logout`` ends the session (always 200). ``GET /api/auth/me`` ->
+``{username, name, expires_at, disclaimer_ack_version}`` or 401 ``session_required``. ``POST /api/auth/ack
+{version}`` records the one-time AI disclaimer for this login session.
 
-``require_operator`` is the dependency that guards ``/api/ops/*``, ``/api/alerts*`` and the system-control ``PUT``\\ s;
-``ws_operator`` does the same for ``/ws/ops``. Only the SHA-256 of the session token is stored, so a database leak
-cannot be replayed as a login.
+Ops sessions live in memory (a restart signs everyone out; the cookie holds a random token, only its SHA-256 is kept).
 """
 
 from __future__ import annotations
 
 import asyncio
+import getpass
 import hashlib
 import hmac
-import os
-import re
+import logging
 import secrets
+import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
 from aerolink.service import pairing
-from aerolink.service.ai_api import ack_version, record_ack
+from aerolink.service.settings import Settings
 
 COOKIE = "aerolink_ops"
 SESSION_TTL_S = 12 * 3600
-USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,31}$")
-MIN_PASSWORD_LENGTH = 10
+OPS_USERS = ("Admin", "Judge")  # the only two Ops usernames; defined once, here
 MAX_PASSWORD_LENGTH = 256  # scrypt would happily chew on a megabyte; nobody needs one
 USER_MAX_FAILURES, IP_MAX_FAILURES = 5, 20
+MAX_SESSIONS = 100
+log = logging.getLogger("aerolink.auth")
 
 router = APIRouter()
 
 
-def normalise_username(username: str) -> str:
-    return username.strip().lower()
+# --- hashes ---------------------------------------------------------------------------------------------
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    """``scrypt:<salt_hex>:<hash_hex>``: the format of the OPS_*_PASSWORD_HASH variables."""
+    salt = secrets.token_bytes(16) if salt is None else salt
+    return f"scrypt:{salt.hex()}:{hashlib.scrypt(password.encode(), salt=salt, **pairing.SCRYPT).hex()}"
 
 
-def check_username(username: str) -> str:
-    """The normalised username, or ValueError."""
-    u = normalise_username(username)
-    if not USERNAME_RE.match(u):
-        raise ValueError("username must be 2-32 characters: a-z, 0-9, '.', '_' or '-', starting with a letter or digit")
-    return u
+def parse_hash(stored: str) -> tuple[bytes, bytes] | None:
+    """(salt, hash) of a well-formed stored hash, else None."""
+    parts = stored.strip().split(":")
+    if len(parts) != 3 or parts[0] != "scrypt":
+        return None
+    try:
+        salt, digest = bytes.fromhex(parts[1]), bytes.fromhex(parts[2])
+    except ValueError:
+        return None
+    return (salt, digest) if salt and len(digest) == pairing.SCRYPT["dklen"] else None
 
 
-def check_password(password: str) -> str:
-    if not (MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH):
-        raise ValueError(f"password must be {MIN_PASSWORD_LENGTH}-{MAX_PASSWORD_LENGTH} characters")
-    return password
+_DUMMY_SALT = bytes(16)
+_DUMMY_DIGEST = hashlib.scrypt(b"-", salt=_DUMMY_SALT, **pairing.SCRYPT)  # an unusable user costs the same scrypt
 
 
-def hash_password(password: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(password.encode(), salt=salt, **pairing.SCRYPT)
+def verify_password(password: str, stored: str) -> bool:
+    """True only for a well-formed stored hash that matches. Always spends one scrypt, even for a bad hash."""
+    parsed = parse_hash(stored)
+    salt, digest = parsed if parsed else (_DUMMY_SALT, _DUMMY_DIGEST)
+    got = hashlib.scrypt(password.encode(), salt=salt, **pairing.SCRYPT)
+    return hmac.compare_digest(got, digest) and parsed is not None
 
 
-def make_hash(password: str) -> tuple[str, str]:
-    """(hash_hex, salt_hex) for storage; the salt is random per operator."""
-    salt = secrets.token_bytes(16)
-    return hash_password(password, salt).hex(), salt.hex()
+def stored_hash(settings: Settings, username: str) -> str:
+    return {"admin": settings.ops_admin_password_hash, "judge": settings.ops_judge_password_hash}.get(
+        username.lower(), ""
+    )
 
 
-def verify(password: str, stored_hash: str, salt_hex: str) -> bool:
-    return hmac.compare_digest(hash_password(password, bytes.fromhex(salt_hex)), bytes.fromhex(stored_hash))
+def configured_users(settings: Settings) -> list[str]:
+    """The Ops users that have a well-formed hash (and can therefore log in)."""
+    return [u for u in OPS_USERS if parse_hash(stored_hash(settings, u))]
 
 
-_DUMMY = (hash_password("-", bytes(16)).hex(), "00" * 16)  # an unknown username costs the same scrypt as a known one
+def canonical_user(username: str) -> str | None:
+    """``Admin`` or ``Judge`` for the typed name (case and surrounding spaces forgiven), else None."""
+    u = username.strip().lower()
+    return next((n for n in OPS_USERS if n.lower() == u), None)
 
 
-def _secure_cookie() -> bool:
-    return os.environ.get("AEROLINK_COOKIE_SECURE", "1").lower() not in ("0", "false", "no")
+def warn_unconfigured(settings: Settings) -> None:
+    """Logged once at startup. Never names or prints a password or a hash."""
+    missing = [u for u in OPS_USERS if u not in configured_users(settings)]
+    if missing:
+        log.warning("Ops login is disabled for %s: no valid password hash is configured", ", ".join(missing))
+
+
+# --- sessions ---------------------------------------------------------------------------------------------
+@dataclass
+class OpsSession:
+    username: str
+    expires_at: datetime
+    disclaimer_ack_version: str | None = None
+
+
+class OpsSessions:
+    """In-memory Ops sessions keyed by the SHA-256 of the cookie token."""
+
+    def __init__(self) -> None:
+        self._by_hash: dict[str, OpsSession] = {}
+
+    def add(self, token: str, username: str) -> OpsSession:
+        self._prune()
+        if len(self._by_hash) >= MAX_SESSIONS:  # drop the oldest rather than grow without bound
+            oldest = min(self._by_hash, key=lambda k: self._by_hash[k].expires_at)
+            del self._by_hash[oldest]
+        s = OpsSession(username, datetime.now(UTC) + timedelta(seconds=SESSION_TTL_S))
+        self._by_hash[pairing.token_hash(token)] = s
+        return s
+
+    def get(self, token: str | None) -> OpsSession | None:
+        if not token:
+            return None
+        s = self._by_hash.get(pairing.token_hash(token))
+        if s is not None and s.expires_at <= datetime.now(UTC):
+            del self._by_hash[pairing.token_hash(token)]
+            return None
+        return s
+
+    def end(self, token: str | None) -> None:
+        if token:
+            self._by_hash.pop(pairing.token_hash(token), None)
+
+    def _prune(self) -> None:
+        now = datetime.now(UTC)
+        for k in [k for k, s in self._by_hash.items() if s.expires_at <= now]:
+            del self._by_hash[k]
+
+
+def sessions(app_state: Any) -> OpsSessions:
+    if getattr(app_state, "ops_sessions", None) is None:
+        app_state.ops_sessions = OpsSessions()
+    return app_state.ops_sessions
 
 
 def client_address(request: Request) -> str:
@@ -109,102 +178,107 @@ def err(status: int, code: str, message: str, headers: dict[str, str] | None = N
     return HTTPException(status, {"error": code, "message": message}, headers=headers)
 
 
-async def create_operator(store, username: str, password: str, name: str | None = None) -> str:
-    """Validate and store a new operator; returns the normalised username. ValueError on bad input or a taken name."""
-    u = check_username(username)
-    check_password(password)
-    pw_hash, salt = await asyncio.to_thread(make_hash, password)
-    if not await store.add_operator(u, (name or u).strip()[:64] or u, pw_hash, salt):
-        raise ValueError(f"operator {u!r} already exists")
-    return u
+def ops_session(request: Request | WebSocket) -> OpsSession | None:
+    return sessions(request.app.state).get(request.cookies.get(COOKIE))
 
 
-async def session_operator(store, token: str | None) -> dict[str, Any] | None:
-    if not token:
-        return None
-    return await store.operator_for_session(pairing.token_hash(token))
-
-
-async def require_operator(request: Request) -> str:
-    """FastAPI dependency: the logged-in operator's username, or 401."""
-    op = await session_operator(request.app.state.service.store, request.cookies.get(COOKIE))
-    if op is None:
+async def require_ops(request: Request) -> str:
+    """FastAPI dependency: the logged-in Ops username (``Admin`` or ``Judge``), or 401."""
+    s = ops_session(request)
+    if s is None:
         raise err(401, "session_required", "sign in to AeroLink Ops")
-    request.state.operator = op["username"]
-    return op["username"]
+    return s.username
 
 
-async def ws_operator(ws: WebSocket) -> str | None:
-    """The operator behind a WebSocket's cookie (None: refuse the handshake)."""
-    op = await session_operator(ws.app.state.service.store, ws.cookies.get(COOKIE))
-    return op["username"] if op else None
-
-
+# --- endpoints -------------------------------------------------------------------------------------------------
 class LoginBody(BaseModel):
     model_config = ConfigDict(extra="ignore")
-    username: str
+    username: str = Field(max_length=64)
     password: str
 
 
 @router.post("/api/auth/login")
 async def login(request: Request, response: Response, body: LoginBody) -> dict[str, Any]:
-    store, lim = request.app.state.service.store, _limiters(request)
-    user, ip = normalise_username(body.username)[:64], client_address(request)
-    if lim.user.blocked(user) or lim.ip.blocked(ip):
+    settings: Settings = request.app.state.settings
+    lim, ip = _limiters(request), client_address(request)
+    key = body.username.strip().lower()[:64]
+    if lim.user.blocked(key) or lim.ip.blocked(ip):
         raise err(429, "too_many_attempts", "too many attempts; wait a minute", {"Retry-After": "60"})
-    row = await store.get_operator(user)
-    stored = (row["password_hash"], row["password_salt"]) if row else _DUMMY
+    user = canonical_user(body.username)
     good = False
     if len(body.password) <= MAX_PASSWORD_LENGTH:  # scrypt is slow: off the event loop
-        good = await asyncio.to_thread(verify, body.password, *stored)
-    if not (good and row and not row["disabled"]):
-        lim.user.fail(user)
+        good = await asyncio.to_thread(verify_password, body.password, stored_hash(settings, user or ""))
+    if not (good and user):
+        lim.user.fail(key)
         lim.ip.fail(ip)
         raise err(401, "invalid_login", "Wrong username or password")
-    lim.user.reset(user)
+    lim.user.reset(key)
     token = pairing.new_token()
-    expires = datetime.now(UTC) + timedelta(seconds=SESSION_TTL_S)
-    await store.add_operator_session(pairing.token_hash(token), user, expires)
+    s = sessions(request.app.state).add(token, user)
     response.set_cookie(
-        COOKIE, token, max_age=SESSION_TTL_S, httponly=True, secure=_secure_cookie(), samesite="strict", path="/"
+        COOKIE, token, max_age=SESSION_TTL_S, httponly=True, secure=settings.cookie_secure, samesite="strict", path="/"
     )
-    return {"username": user, "name": row["display_name"], "expires_at": expires.isoformat()}
+    log.info("Ops login: %s", user)
+    return {
+        "username": user,
+        "name": user,
+        "expires_at": s.expires_at.isoformat(),
+        "disclaimer_ack_version": s.disclaimer_ack_version,
+    }
 
 
 @router.post("/api/auth/logout")
 async def logout(request: Request, response: Response) -> dict[str, bool]:
-    token = request.cookies.get(COOKIE)
-    if token:
-        await request.app.state.service.store.end_operator_session(pairing.token_hash(token))
-    response.delete_cookie(COOKIE, path="/", httponly=True, secure=_secure_cookie(), samesite="strict")
+    sessions(request.app.state).end(request.cookies.get(COOKIE))
+    response.delete_cookie(
+        COOKIE, path="/", httponly=True, secure=request.app.state.settings.cookie_secure, samesite="strict"
+    )
     return {"ok": True}
 
 
 @router.get("/api/auth/me")
 async def me(request: Request) -> dict[str, Any]:
-    """Who is signed in and until when (the dashboard signs out by itself a few seconds before ``expires_at``).
-
-    ``ai_ack_version`` tells the dashboard whether this operator still has to accept the AI disclaimer (U-API §3).
-    """
-    store = request.app.state.service.store
-    op = await session_operator(store, request.cookies.get(COOKIE))
-    if op is None:
+    """Who is signed in and until when; ``disclaimer_ack_version`` is null until this login acknowledged the notice."""
+    s = ops_session(request)
+    if s is None:
         raise err(401, "session_required", "sign in to AeroLink Ops")
     return {
-        "username": op["username"],
-        "name": op["display_name"],
-        "expires_at": op["expires_at"].isoformat(),
-        "ai_ack_version": await ack_version(store, operator=op["username"]),
+        "username": s.username,
+        "name": s.username,
+        "expires_at": s.expires_at.isoformat(),
+        "disclaimer_ack_version": s.disclaimer_ack_version,
     }
 
 
-class AiAckBody(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    version: str = Field(min_length=1, max_length=32)
+# --- the hash CLI -------------------------------------------------------------------------------------------------
+def read_password(use_stdin: bool) -> str:
+    """The password, never from an argument: one line of stdin (no prompt) or two hidden prompts that must match."""
+    if use_stdin:
+        line = sys.stdin.readline()
+        if not line.strip("\r\n"):
+            raise SystemExit("error: no password on stdin")
+        return line.rstrip("\r\n")
+    if not sys.stdin.isatty():
+        raise SystemExit("error: stdin is not a terminal; use --stdin to pipe the password in")
+    first = getpass.getpass("Password: ")
+    if getpass.getpass("Repeat password: ") != first:
+        raise SystemExit("error: the passwords do not match")
+    if not first:
+        raise SystemExit("error: empty password")
+    return first
 
 
-@router.post("/api/auth/ai-ack", status_code=204)
-async def ai_ack(request: Request, body: AiAckBody, operator: str = Depends(require_operator)) -> Response:
-    """The operator accepts the AI advisory (recorded as an ``ai_ack`` event)."""
-    await record_ack(request.app.state.service, body.version, by=operator)
-    return Response(status_code=204)
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m aerolink.service.auth", description="Ops password hashing")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    h = sub.add_parser("hash", help="print the scrypt hash of a password (only the hash goes to stdout)")
+    h.add_argument("--stdin", action="store_true", help="read exactly one line from stdin, no prompt")
+    args = ap.parse_args(argv)
+    if args.cmd == "hash":
+        print(hash_password(read_password(args.stdin)))
+
+
+if __name__ == "__main__":
+    main()

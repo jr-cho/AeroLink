@@ -1,31 +1,33 @@
-"""Device registry and provisioning (PLAN E8.3, ARCHITECTURE §14.3, §14.5).
+"""Aircraft registry, pairing codes, device tokens and QR labels (PLAN-Simplify D2, D16, D17).
 
-    python -m aerolink.service.devices add dev-001 medical --callsign N123AL [--demo] --site https://aerolink.example
-    python -m aerolink.service.devices rotate dev-001 --site https://aerolink.example
-    python -m aerolink.service.devices set-callsign dev-001 N456AL
+    python -m aerolink.service.devices provision unit-01 --callsign N123AL [--site https://aerolink.example]
+    python -m aerolink.service.devices rotate unit-01 [--site ...]
+    python -m aerolink.service.devices rotate-token unit-01
     python -m aerolink.service.devices list
 
-``add`` registers the unit (its MQTT username = aircraft id) with its vehicle type and its radio callsign (2-10
-characters: A-Z, 0-9, ``-``; unique; the unit is bound to its aircraft, so is the callsign: pilots never type it),
-generates a pairing code, stores only its scrypt hash, and writes the unit's QR label (SVG and PNG, the callsign
-printed under the code) for ``https://<site>/device/<id>?code=<code>``. The code is shown once. ``rotate`` makes a new
-code and ends every screen session. ``set-callsign`` changes the callsign (the QR code itself stays valid, but print
-the label again with ``rotate``). The broker login is separate: ``mosquitto/add-device.sh <id>``.
+``provision`` registers a physical unit (kind ``unit``): it prints the pairing code and the device token **once**
+(only their hashes are stored) and writes the unit's QR label (SVG and PNG, the callsign printed under the code) for
+``{site}/device/{id}?code={code}``. The token goes into the unit's firmware: ``Authorization: Bearer <token>`` on
+``POST /api/telemetry``. ``rotate`` makes a new pairing code and signs every screen out; ``rotate-token`` a new token.
+
+Demo aircraft (kind ``demo``, parked simulator aircraft) are registered by the service at startup. Their pairing code is
+derived from ``PAIRING_SECRET``, the aircraft id and a rotation counter, so it is the same after every restart
+(``demo_code``) and Ops can always show its QR; rotating bumps the counter.
 
 ``<site>`` comes from ``--site`` or the ``AEROLINK_SITE`` environment variable.
-
-Note: there is deliberately no ``--burn-efuse`` here. Burning the vehicle-type eFuse is a
-firmware-provisioning step (M8, ``firmware/tools/provision.py``) and is permanent.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
+import hmac
 import os
 import re
+import secrets
 import struct
-import time
 import zlib
 from pathlib import Path
 from typing import Any
@@ -38,7 +40,7 @@ from aerolink.service.store import Store
 
 DEFAULT_LABEL_DIR = REPO / "labels"
 CALLSIGN_RE = re.compile(r"^[A-Z0-9-]{2,10}$")
-CALLSIGN_CACHE_S = 5.0
+AIRCRAFT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 
 
 def validate_callsign(raw: str) -> str:
@@ -49,20 +51,33 @@ def validate_callsign(raw: str) -> str:
     return c
 
 
-def callsign_of(aircraft_id: str, source: str, registry: dict[str, str | None]) -> str:
-    """What ATC sees for an aircraft: the unit's registry callsign, SIM-P03 for the simulated sim-p03, else the id."""
-    return registry.get(aircraft_id) or (aircraft_id.upper() if source == "sim" else aircraft_id)
+def demo_callsign(aircraft_id: str) -> str:
+    """``demo-01`` -> ``DEMO01``."""
+    return aircraft_id.upper().replace("-", "")[:10]
 
 
-async def callsign_map(app_state: Any) -> dict[str, str | None]:
-    """Registry callsigns by unit id, re-read at most every few seconds (the CLI edits the registry from outside)."""
-    cached = getattr(app_state, "callsign_cache", None)
-    if cached and time.monotonic() - cached[0] < CALLSIGN_CACHE_S:
-        return cached[1]
-    rows = await app_state.service.store.list_devices()
-    value = {d["id"]: d.get("callsign") for d in rows}
-    app_state.callsign_cache = (time.monotonic(), value)
-    return value
+def demo_code(secret: str, aircraft_id: str, counter: int = 0) -> str:
+    """A demo aircraft's pairing code: HMAC-SHA256(PAIRING_SECRET, id:counter), 10 base32 characters. Stable across
+    restarts; rotating bumps the counter."""
+    mac = hmac.new(secret.encode(), f"aerolink-pairing:{aircraft_id}:{counter}".encode(), hashlib.sha256).digest()
+    return base64.b32encode(mac)[: pairing.CODE_LENGTH].decode()
+
+
+def new_device_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def qr_svg(url: str) -> str:
+    """The pairing URL as an SVG QR code (segno). Contains the code: serve it to Ops only."""
+    import io
+
+    buf = io.BytesIO()
+    segno.make(url, error="m").save(buf, kind="svg", scale=8, border=4, xmldecl=False, svgns=True)
+    return buf.getvalue().decode()
 
 
 # 5x7 pixel font for the label text (A-Z, 0-9, '-'): no font files or image library needed.
@@ -170,38 +185,35 @@ def write_label(url: str, device_id: str, out_dir: Path, callsign: str | None = 
     return [svg, png]
 
 
-async def set_new_code(store: Store, device_id: str) -> str | None:
-    """New pairing code for a registered device; ends its sessions. None if unknown."""
+async def set_new_code(store: Store, aircraft_id: str) -> str | None:
+    """New random pairing code for a registered aircraft (stored as a hash); ends its sessions. None if unknown."""
     code = pairing.new_code()
     code_hash, salt = await asyncio.to_thread(pairing.make_hash, code)
-    return code if await store.set_pairing(device_id, code_hash, salt) else None
+    return code if await store.set_pairing(aircraft_id, code_hash, salt) else None
 
 
-async def _callsign_taken(store: Store, callsign: str, device_id: str) -> bool:
-    return any(d.get("callsign") == callsign and d["id"] != device_id for d in await store.list_devices())
-
-
-async def provision(
-    store: Store, device_id: str, vehicle_type: str, demo: bool, site: str, out_dir: Path, callsign: str | None = None
-) -> dict[str, Any]:
-    """Register the unit, make its pairing code and label. ValueError: bad or already used callsign.
-
-    The CLI always passes a callsign (``--callsign`` is required); None only keeps older callers and tests working.
-    """
-    if callsign is not None:
-        callsign = validate_callsign(callsign)
-        if await _callsign_taken(store, callsign, device_id):
-            raise ValueError(f"callsign {callsign} already belongs to another unit")
-    await store.register_device(device_id, vehicle_type, demo=demo, callsign=callsign)
-    code = await set_new_code(store, device_id)
-    assert code is not None
-    url = pairing_url(site, device_id, code)
+async def provision(store: Store, aircraft_id: str, callsign: str, site: str, out_dir: Path) -> dict[str, Any]:
+    """Register a physical unit and make its pairing code, device token and label. ValueError on bad input."""
+    if not AIRCRAFT_ID_RE.match(aircraft_id):
+        raise ValueError("aircraft id must be 2-32 characters: a-z, 0-9 or '-', starting with a letter or digit")
+    callsign = validate_callsign(callsign)
+    if await store.callsign_taken(callsign, aircraft_id):
+        raise ValueError(f"callsign {callsign} already belongs to another aircraft")
+    existing = await store.get_aircraft(aircraft_id)
+    if existing is not None and existing["kind"] == "demo":
+        raise ValueError(f"{aircraft_id} is a demo aircraft of the simulator")
+    code = pairing.new_code()
+    code_hash, salt = await asyncio.to_thread(pairing.make_hash, code)
+    token = new_device_token()
+    await store.register_unit(aircraft_id, callsign, code_hash, salt, token_digest(token))
+    url = pairing_url(site, aircraft_id, code)
     return {
-        "device_id": device_id,
+        "aircraft_id": aircraft_id,
         "callsign": callsign,
         "code": code,
+        "token": token,
         "url": url,
-        "label_files": write_label(url, device_id, out_dir, callsign),
+        "label_files": write_label(url, aircraft_id, out_dir, callsign),
     }
 
 
@@ -215,67 +227,53 @@ def _site(a: argparse.Namespace) -> str:
 async def _main(a: argparse.Namespace) -> None:
     store = Store.connect(Settings.from_env().database_url)
     try:
-        if a.cmd == "add":
+        if a.cmd == "provision":
             try:
-                r = await provision(store, a.device_id, a.vehicle_type, a.demo, _site(a), a.out_dir, a.callsign)
+                r = await provision(store, a.aircraft_id, a.callsign, _site(a), a.out_dir)
             except ValueError as e:
                 raise SystemExit(f"error: {e}") from e
-            print(f"registered {a.device_id} ({r['callsign']}) as {a.vehicle_type}{' (demo)' if a.demo else ''}")
-            _print_result(r, a.device_id)
+            print(f"registered {a.aircraft_id} ({r['callsign']}) as a unit")
+            print(f"pairing code (shown once): {r['code']}")
+            print(f"pairing link: {r['url']}")
+            print(f"device token (shown once): {r['token']}")
+            print("QR label: " + ", ".join(str(p) for p in r["label_files"]) + "  (contains the code; keep private)")
         elif a.cmd == "rotate":
-            code = await set_new_code(store, a.device_id)
-            if code is None:
-                raise SystemExit(f"error: {a.device_id} is not registered")
-            url = pairing_url(_site(a), a.device_id, code)
-            callsign = ((await store.get_device(a.device_id)) or {}).get("callsign")
-            print(f"new pairing code for {a.device_id}; every paired screen was signed out")
-            _print_result(
-                {"code": code, "url": url, "label_files": write_label(url, a.device_id, a.out_dir, callsign)},
-                a.device_id,
-            )
-        elif a.cmd == "set-callsign":
-            try:
-                callsign = validate_callsign(a.callsign)
-                if await _callsign_taken(store, callsign, a.device_id):
-                    raise ValueError(f"callsign {callsign} already belongs to another unit")
-            except ValueError as e:
-                raise SystemExit(f"error: {e}") from e
-            if not await store.set_callsign(a.device_id, callsign):
-                raise SystemExit(f"error: {a.device_id} is not registered")
-            print(f"{a.device_id} is now {callsign} (re-print its label with `rotate`)")
+            row = await store.get_aircraft(a.aircraft_id)
+            if row is None:
+                raise SystemExit(f"error: {a.aircraft_id} is not registered")
+            code = await set_new_code(store, a.aircraft_id)
+            assert code is not None
+            url = pairing_url(_site(a), a.aircraft_id, code)
+            print(f"new pairing code for {a.aircraft_id}; every paired screen was signed out")
+            print(f"pairing code (shown once): {code}")
+            print(f"pairing link: {url}")
+            files = write_label(url, a.aircraft_id, a.out_dir, row["callsign"])
+            print("QR label: " + ", ".join(str(p) for p in files) + "  (contains the code; keep private)")
+        elif a.cmd == "rotate-token":
+            token = new_device_token()
+            if not await store.set_token_hash(a.aircraft_id, token_digest(token)):
+                raise SystemExit(f"error: {a.aircraft_id} is not registered")
+            print(f"new device token for {a.aircraft_id} (shown once): {token}")
         else:
-            for d in await store.list_devices():
-                print(
-                    f"{d['id']:<16} {d.get('callsign') or '-':<10} {d['vehicle_type']:<10} "
-                    f"demo={d['demo']!s:<5} online={d['online']}"
-                )
+            for d in await store.list_aircraft():
+                print(f"{d['id']:<16} {d['callsign']:<10} {d['kind']}")
     finally:
         await store.close()
 
 
-def _print_result(r: dict[str, Any], device_id: str) -> None:
-    print(f"pairing code (shown once): {r['code']}")
-    print(f"pairing link: {r['url']}")
-    print("QR label: " + ", ".join(str(p) for p in r["label_files"]) + "  (contains the code; keep private)")
-    print(f"MQTT login:   mosquitto/add-device.sh {device_id}   # then: docker compose kill -s SIGHUP mosquitto")
-
-
 def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    add = sub.add_parser("add", help="register a unit and print its pairing label")
-    add.add_argument("device_id")
-    add.add_argument("vehicle_type", choices=["passenger", "medical"])
-    add.add_argument("--callsign", required=True, help="radio callsign, 2-10 characters A-Z 0-9 -, e.g. N123AL")
-    add.add_argument("--demo", action="store_true", help="allow the demo button to change the type")
+    prov = sub.add_parser("provision", help="register a unit; print its pairing code and device token once")
+    prov.add_argument("aircraft_id")
+    prov.add_argument("--callsign", required=True, help="radio callsign, 2-10 characters A-Z 0-9 -, e.g. N123AL")
     rot = sub.add_parser("rotate", help="new pairing code; ends all screen sessions")
-    rot.add_argument("device_id")
-    for p in (add, rot):
+    rot.add_argument("aircraft_id")
+    for p in (prov, rot):
         p.add_argument("--site", help="public site, e.g. https://aerolink.example (default: $AEROLINK_SITE)")
         p.add_argument("--out-dir", type=Path, default=DEFAULT_LABEL_DIR, help="where to write the QR label")
-    cs = sub.add_parser("set-callsign", help="change a unit's callsign")
-    cs.add_argument("device_id")
-    cs.add_argument("callsign")
+    rt = sub.add_parser("rotate-token", help="new device token for POST /api/telemetry")
+    rt.add_argument("aircraft_id")
     sub.add_parser("list")
     asyncio.run(_main(ap.parse_args(argv)))
 

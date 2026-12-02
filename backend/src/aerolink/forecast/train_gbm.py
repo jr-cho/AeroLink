@@ -1,7 +1,6 @@
 """Train, calibrate and evaluate ``aerolink-gbm`` (PLAN E5.3).
 
     uv run python -m aerolink.forecast.train_gbm                 # simulated + real data
-    uv run python -m aerolink.forecast.train_gbm --with-chronos  # also score Chronos-2
     uv run python -m aerolink.forecast.train_gbm --no-real       # simulated data only
 
 Data:
@@ -10,7 +9,7 @@ Data:
 * real: the E5.1 adsb.lol days, split by day exactly as in E5.2 (latest ~30% held out).
 
 Training samples are split again by flight: 80% fit the quantile models, 20% calibrate
-them (MAPIE). Results go to ``backend/eval-results/aerolink-gbm-e5.3.json`` and the model to
+them (MAPIE). Results go to ``backend/eval-results/aerolink-gbm.json`` and the model to
 ``backend/models/aerolink-gbm/`` with a manifest of its seeds and data.
 """
 
@@ -29,7 +28,7 @@ import joblib
 import numpy as np
 
 from aerolink.forecast.cv import CVForecaster
-from aerolink.forecast.features import POSITION_FEATURES, position_row, position_targets
+from aerolink.forecast.features import ETA_FEATURES, POSITION_FEATURES, position_row, position_targets
 from aerolink.forecast.gbm import (
     AXES,
     COVERAGE_TARGET,
@@ -46,7 +45,7 @@ from aerolink.realdata.benchmark import predict_all, score
 from aerolink.realdata.samples import DATA_DIR, PositionSamples, build_position_samples, list_days, split_days
 
 BACKEND = Path(__file__).resolve().parents[3]
-DEFAULT_OUT = BACKEND / "eval-results" / "aerolink-gbm-e5.3.json"
+DEFAULT_OUT = BACKEND / "eval-results" / "aerolink-gbm.json"
 ETA_BUCKETS_MIN = [5, 10, 20, 30, 45]
 MIN_DEPARTURE_CAL = 30  # fewer calibration rows than this: departure queries share the in-flight calibration
 
@@ -70,9 +69,7 @@ def position_xy(
             if np.isnan(samples.future[i, j, 0]):
                 continue
             hour = None if rng.random() < mask_hour else float(samples.hour[i])
-            X.append(
-                position_row(samples.history[i], h, samples.vehicle[i] or None, hour, graphs[i] if graphs else None)
-            )
+            X.append(position_row(samples.history[i], h, hour, graphs[i] if graphs else None))
             Y.append(position_targets(samples.history[i], samples.future[i, j], h))
             G.append(samples.segment_id[i])
         out[h] = (
@@ -123,11 +120,32 @@ def eta_report(model, data: EtaSamples) -> list[dict]:
                 "n": int(m.sum()),
                 "cv_mae_s": round(float(np.abs(act - data.cv_remaining_s[m]).mean()), 1),
                 "gbm_mae_s": round(float(np.abs(act - q[m, 1]).mean()), 1),
+                "cv_p90_error_s": round(float(np.quantile(np.abs(act - data.cv_remaining_s[m]), 0.9)), 1),
+                "gbm_p90_error_s": round(float(np.quantile(np.abs(act - q[m, 1]), 0.9)), 1),
                 "cv_coverage": round(float((np.abs(act - data.cv_remaining_s[m]) <= cv_half[m]).mean()), 3),
                 "gbm_coverage": round(float(((act >= q[m, 0]) & (act <= q[m, 2])).mean()), 3),
             }
         )
     return rows
+
+
+def eta_overall_report(model, data: EtaSamples) -> dict:
+    """All in-flight held-out ETA samples pooled: mean and p90 absolute error and coverage, CV vs aerolink-gbm."""
+    if not len(data.y_log_ratio):
+        return {"n": 0}
+    q = np.exp(predict_q(model, data.X)) * data.cv_remaining_s[:, None]
+    act = data.actual_remaining_s
+    cv_err, gbm_err = np.abs(act - data.cv_remaining_s), np.abs(act - q[:, 1])
+    cv_half = np.maximum(30.0, 0.08 * data.cv_remaining_s)
+    return {
+        "n": int(len(act)),
+        "cv_mean_error_s": round(float(cv_err.mean()), 1),
+        "gbm_mean_error_s": round(float(gbm_err.mean()), 1),
+        "cv_p90_error_s": round(float(np.quantile(cv_err, 0.9)), 1),
+        "gbm_p90_error_s": round(float(np.quantile(gbm_err, 0.9)), 1),
+        "cv_coverage": round(float((cv_err <= cv_half).mean()), 3),
+        "gbm_coverage": round(float(((act >= q[:, 0]) & (act <= q[:, 2])).mean()), 3),
+    }
 
 
 def departure_report(model, data: EtaSamples) -> dict:
@@ -141,6 +159,8 @@ def departure_report(model, data: EtaSamples) -> dict:
         "n": int(len(act)),
         "cv_mae_s": round(float(np.abs(act - data.cv_remaining_s).mean()), 1),
         "gbm_mae_s": round(float(np.abs(act - q[:, 1]).mean()), 1),
+        "cv_p90_error_s": round(float(np.quantile(np.abs(act - data.cv_remaining_s), 0.9)), 1),
+        "gbm_p90_error_s": round(float(np.quantile(np.abs(act - q[:, 1]), 0.9)), 1),
         "cv_coverage": round(float((np.abs(act - data.cv_remaining_s) <= cv_half).mean()), 3),
         "gbm_coverage": round(float(((act >= q[:, 0]) & (act <= q[:, 2])).mean()), 3),
         "share_after_p90": round(float((act > q[:, 2]).mean()), 3),
@@ -160,7 +180,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--test-seeds", type=int, nargs="+", default=[101, 102])
     ap.add_argument("--data", type=Path, default=DATA_DIR)
     ap.add_argument("--no-real", action="store_true", help="train on simulated data only")
-    ap.add_argument("--with-chronos", action="store_true", help="also score Chronos-2 (downloads weights once)")
     ap.add_argument("--seed", type=int, default=42, help="LightGBM and split seed")
     ap.add_argument("--max-eval-samples", type=int, default=3000)
     ap.add_argument("--model-dir", type=Path, default=MODEL_DIR)
@@ -174,8 +193,10 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"simulating {len(scenario_files)} scenarios x {len(a.train_seeds) + len(a.test_seeds)} seeds ...", flush=True
     )
-    sim_train = run_scenarios(network, scenario_files, a.train_seeds)
-    sim_test = run_scenarios(network, scenario_files, a.test_seeds)
+    # SYNTHETIC randomized corridor slowdowns (about half the runs): the scenario files' own slowdowns (the demo's)
+    # are replaced, and a draw containing the demo's corridor is redrawn (simdata.random_slowdowns).
+    sim_train = run_scenarios(network, scenario_files, a.train_seeds, random_slowdown=True)
+    sim_test = run_scenarios(network, scenario_files, a.test_seeds, random_slowdown=True)
     sim_pos_train, sim_graph_train = position_samples(sim_train, network)
     sim_pos_test, sim_graph_test = position_samples(sim_test, network)
     eta_train = eta_samples(sim_train, network)
@@ -209,10 +230,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  position head {h:>3}s: {int((~cal).sum()):,} fit / {int(cal.sum()):,} calibration", flush=True)
 
     # --- ETA head ---
-    hour_col = 1  # ETA_FEATURES index of "hour"; hidden on 10% of rows so missing hours are learnt
+    hour_col = ETA_FEATURES.index("hour")  # hidden on 10% of rows so missing hours are learnt
     Xe = eta_train.X.copy()
     Xe[rng.random(len(Xe)) < 0.1, hour_col] = np.nan
-    Xe[rng.random(len(Xe)) < 0.1, -1] = np.nan  # traffic_ahead is not always known either
+    Xe[rng.random(len(Xe)) < 0.1, ETA_FEATURES.index("traffic_ahead")] = np.nan  # not always known either
+    no_obs = rng.random(len(Xe)) < 0.1  # nor is the observed corridor speed (no observation given)
+    for name in ("obs_extra_frac", "obs_min_ratio", "obs_edges"):
+        Xe[no_obs, ETA_FEATURES.index(name)] = np.nan
     cal = _group_split(eta_train.group, 0.2, a.seed)
     dep = departure_mask(eta_train.X)
     y_eta = eta_train.y_log_ratio
@@ -238,6 +262,18 @@ def main(argv: list[str] | None = None) -> int:
         "sim_train_seeds": a.train_seeds,
         "sim_test_seeds": a.test_seeds,
         "scenarios": [f.stem for f in scenario_files],
+        "slowdowns": {
+            "kind": "SYNTHETIC randomized corridor slowdowns, about half of the runs (none otherwise), 1-3 consecutive"
+            " edges of a path a flight of the run flew, factor 0.3-0.7, 1200-7200 s"
+            " (training slowdowns last 20-120 min, random corridors, never the demo's),"
+            " start in the first 40% of the run;"
+            " the scenario files' own slowdowns are replaced; no draw shares an edge with the demo's corridor;"
+            " train and held-out seeds both randomized",
+            "train_runs_with_slowdown": sum(bool(r.scenario.corridor_slowdowns) for r in sim_train),
+            "train_runs": len(sim_train),
+            "held_out_runs_with_slowdown": sum(bool(r.scenario.corridor_slowdowns) for r in sim_test),
+            "held_out_runs": len(sim_test),
+        },
         "real_days": days,
         "coverage_target": COVERAGE_TARGET,
         "samples": {
@@ -246,7 +282,10 @@ def main(argv: list[str] | None = None) -> int:
             "eta_departure": int(dep.sum()),
             "eta_departure_calibration": n_dep_cal,
         },
-        "run_env": "HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1 (torch and LightGBM clash over libomp on macOS)",
+        "command": "cd backend && OMP_NUM_THREADS=1 uv run python -m aerolink.forecast.train_gbm"
+        f" --seed {a.seed} --train-seeds {' '.join(map(str, a.train_seeds))}"
+        f" --test-seeds {' '.join(map(str, a.test_seeds))}" + (" --no-real" if a.no_real else ""),
+        "run_env": "OMP_NUM_THREADS=1",
         "libraries": {p: version(p) for p in ["lightgbm", "mapie", "scikit-learn", "numpy"]},
     }
     joblib.dump(
@@ -261,10 +300,6 @@ def main(argv: list[str] | None = None) -> int:
     # --- evaluation on held-out data ---
     gbm = GBMForecaster.load(network, a.model_dir)
     forecasters = {"cv": CVForecaster(network), "aerolink-gbm": gbm}
-    if a.with_chronos:
-        from aerolink.forecast.chronos import ChronosForecaster
-
-        forecasters["chronos"] = ChronosForecaster(network)
 
     def compare(samples: PositionSamples, graphs) -> dict:
         if a.max_eval_samples and len(samples) > a.max_eval_samples:
@@ -275,9 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         res = {}
         for name, f in forecasters.items():
             if isinstance(f, GBMForecaster):
-                preds = f.predict_position_batch(
-                    list(samples.history), samples.horizons_s, list(samples.vehicle), list(samples.hour), graphs
-                )
+                preds = f.predict_position_batch(list(samples.history), samples.horizons_s, list(samples.hour), graphs)
             else:
                 preds = predict_all(f, samples)
             res[name] = score(samples, preds)
@@ -294,9 +327,22 @@ def main(argv: list[str] | None = None) -> int:
             frame_coverage(pos_models, position_xy(real_test, None, rng)) if real_test is not None else None
         ),
         "eta_sim_held_out": eta_report(eta_model, eta_test.subset(~departure_mask(eta_test.X))),
+        "eta_overall_sim_held_out": eta_overall_report(eta_model, eta_test.subset(~departure_mask(eta_test.X))),
         "eta_departure_sim_held_out": departure_report(
             eta_model if eta_departure is None else eta_departure, eta_test.subset(departure_mask(eta_test.X))
         ),
+        "eta_by_slowdown_sim_held_out": {
+            kind: {
+                "in_flight": eta_overall_report(eta_model, part.subset(~departure_mask(part.X))),
+                "departure": departure_report(
+                    eta_model if eta_departure is None else eta_departure, part.subset(departure_mask(part.X))
+                ),
+            }
+            for kind, part in (
+                ("no_slowdown", eta_test.subset(~eta_test.slowed)),
+                ("slowdown", eta_test.subset(eta_test.slowed)),
+            )
+        },
         "minutes": round((time.monotonic() - started) / 60, 1),
     }
     a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -319,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {label:<9} {h:>3}s  {errs}   coverage along/cross/up {cv_txt}")
     print("\nETA head (simulated held-out): mean absolute error and p10-p90 coverage")
     print("ETA at departure (what the route engine asks):", report["eta_departure_sim_held_out"])
+    for kind, parts in report["eta_by_slowdown_sim_held_out"].items():
+        print(f"  {kind}: in-flight {parts['in_flight']}\n  {kind}: departure {parts['departure']}")
     for r in report["eta_sim_held_out"]:
         if r["n"]:
             print(

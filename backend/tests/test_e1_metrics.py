@@ -60,51 +60,29 @@ def test_no_predictions_means_no_eta_metrics_not_zero():
     assert m["eta_error_mean_s"] is None and m["eta_coverage"] is None
 
 
-def test_suggestions_offered_accepted_and_predicted_saving():
-    ev = [
-        {"t": 1, "kind": "suggestion", "accepted": True, "predicted_gain_s": 40.0},
-        {"t": 2, "kind": "suggestion", "accepted": False, "predicted_gain_s": 90.0},
-        {"t": 3, "kind": "suggestion", "accepted": True},
-    ]
-    m = flight_metrics(ev)
-    assert (m["suggestions_offered"], m["suggestions_accepted"]) == (3, 2)
-    assert m["suggestion_predicted_saving_s"] == 40.0  # only accepted ones, only where the advisor gave a number
-
-
-def test_medical_response_counts_only_dispatches():
-    ev = [
-        dep("m", 10, 0),
-        arr("m", 200, purpose="medical_dispatch", response_time_s=200.0),
-        dep("s", 10, 0),
-        arr("s", 300, purpose="passenger", response_time_s=300.0),  # a scheduled leg also carries dispatch_t
-    ]
-    assert flight_metrics(ev)["medical_response_mean_s"] == 200.0
-
-
 def test_departure_events_carry_request_time_and_the_prediction(fl_network: Network):
     from aerolink.eval.harness import make_advisor
 
     sc = load_scenario(BACKEND / "scenarios" / "nominal_day.yaml").with_overrides(duration_s=1800)
-    res = run_simulation(fl_network, sc, advisor=make_advisor("B1", fl_network), record_truth=False)
+    res = run_simulation(fl_network, sc, advisor=make_advisor("AI", fl_network), record_truth=False)
     deps = [e for e in res.events if e["kind"] == "departure"]
     assert deps
     for d in deps:
         assert d["request_t"] <= d["t"] and d["ground_delay_s"] == pytest.approx(d["t"] - d["request_t"], abs=1e-4)
         lo, hi = d["predicted_window_s"]
-        assert hi - lo == pytest.approx(120.0)  # B1's fixed +-60 s window
+        assert hi > lo  # the AI engine predicts a p10-p90 window (B1's fixed +-60 s window went with B1)
         assert lo < d["predicted_arrival_s"] < hi
 
 
 def test_run_eval_writes_the_new_columns(tmp_path: Path):
     sc = BACKEND / "scenarios" / "nominal_day.yaml"
-    m = run_eval(DEFAULT_NETWORK, sc, "B1", tmp_path)
+    m = run_eval(DEFAULT_NETWORK, sc, "AI", tmp_path)
     row = json.loads(json.dumps(m.__dict__))
     for key in (
         "door_to_door_mean_s",
         "ground_delay_mean_s",
         "eta_error_mean_s",
         "eta_coverage",
-        "suggestions_offered",
     ):
         assert key in row
     assert row["door_to_door_mean_s"] >= 0
@@ -129,12 +107,12 @@ def test_total_pad_wait_counts_holds(tmp_path: Path):
         {
             "name": "one_pad",
             "duration_s": 1200,
-            "fleet": {"passenger": 3, "medical": 0},
+            "fleet": {"passenger": 3},
             "fleet_staging": {"ev-suntrax": 3},
             "pad_turnaround_time_s": 60,
             "pad_capacity": {"ev-lal": 1},  # three aircraft, one pad: the last one holds
             "world": {"separation": True, "schedules": True, "energy": True, "pad_booking": True},
-            "demand": {"peak_rate_per_hour": 0.0, "off_peak_rate_per_hour": 0.0, "medical_dispatch_mean_interval_s": 0},
+            "demand": {"peak_rate_per_hour": 0.0, "off_peak_rate_per_hour": 0.0},
             "schedule": [{**leg, "departure_local": f"07:01:{s:02d}"} for s in (0, 10, 20)],
         }
     )

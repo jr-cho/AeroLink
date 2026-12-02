@@ -27,10 +27,6 @@ def test_every_event_kind_is_registered():
         "ready",
         "diversion",
         "diversion_unavailable",
-        "destination_change",
-        "destination_change_rejected",
-        "suggestion",
-        "medical_incident",
         "route_unavailable",
         "trip_rejected",
         "ground_hold",
@@ -58,11 +54,10 @@ def test_cfg_setter_propagates_to_pilots(line_network):
     def make_controller(net, placements, **cfg):
         pads = padlib.init_pads(net)
         fleet = {}
-        for i, (aid, (vtype, node)) in enumerate(sorted(placements.items())):
+        for i, (aid, node) in enumerate(sorted(placements.items())):
             padlib.occupy(pads[node], aid)
             fleet[aid] = AircraftState(
                 aircraft_id=aid,
-                vehicle_type=vtype,
                 home_node=node,
                 status="parked",
                 current_node=node,
@@ -76,17 +71,16 @@ def test_cfg_setter_propagates_to_pilots(line_network):
             dt_s=clock.dt_s,
             demand=cfg.pop("demand", NO_DEMAND),
             cruise_speed_sigma=0.0,
-            destination_change_probability=0.0,
             **cfg,
         )
         return Controller(net, world, clock, ShortestPathAdvisor(net), config)
 
-    NO_DEMAND = DemandConfig(peak_rate_per_hour=0.0, off_peak_rate_per_hour=0.0, medical_dispatch_mean_interval_s=0)
-    ctl = make_controller(line_network, {"p1": ("passenger", "a")})
-    new = ControllerConfig(demand=NO_DEMAND, destination_change_probability=0.5)
+    NO_DEMAND = DemandConfig(peak_rate_per_hour=0.0, off_peak_rate_per_hour=0.0)
+    ctl = make_controller(line_network, {"p1": "a"})
+    new = ControllerConfig(demand=NO_DEMAND, max_hold_s=123.0)
     ctl.cfg = new
-    assert ctl.cfg.destination_change_probability == 0.5
-    assert ctl.pilots["p1"].cfg.destination_change_probability == 0.5
+    assert ctl.cfg.max_hold_s == 123.0
+    assert ctl.pilots["p1"].cfg.max_hold_s == 123.0
 
 
 def test_traffic_index_orders_by_distance(line_network):
@@ -102,14 +96,13 @@ def test_traffic_index_orders_by_distance(line_network):
     from aerolink.sim.physics import build_legs
     from aerolink.sim.state import AircraftState, WindField, WorldState
 
-    NO_DEMAND = DemandConfig(peak_rate_per_hour=0.0, off_peak_rate_per_hour=0.0, medical_dispatch_mean_interval_s=0)
+    NO_DEMAND = DemandConfig(peak_rate_per_hour=0.0, off_peak_rate_per_hour=0.0)
     pads = padlib.init_pads(line_network, {"a": 2})
     fleet = {}
     for i, (aid, node) in enumerate([("p1", "a"), ("p2", "a")]):
         padlib.occupy(pads[node], aid)
         fleet[aid] = AircraftState(
             aircraft_id=aid,
-            vehicle_type="passenger",
             home_node=node,
             status="parked",
             current_node=node,
@@ -119,7 +112,7 @@ def test_traffic_index_orders_by_distance(line_network):
         )
     world = WorldState(t=0.0, aircraft=fleet, pads=pads, rng=np.random.default_rng(7), wind=WindField(0, 0, 0))
     clock = SimClock(datetime(2026, 11, 20, 12, tzinfo=UTC), 1.0)
-    cfg = ControllerConfig(demand=NO_DEMAND, cruise_speed_sigma=0.0, destination_change_probability=0.0)
+    cfg = ControllerConfig(demand=NO_DEMAND, cruise_speed_sigma=0.0)
     ctl = Controller(line_network, world, clock, ShortestPathAdvisor(line_network), cfg)
     ac1 = ctl.world.aircraft["p1"]
     ac2 = ctl.world.aircraft["p2"]

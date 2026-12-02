@@ -13,18 +13,15 @@ from aerolink.sim.pads import PadState
 from aerolink.sim.pilot import Pilot
 from aerolink.sim.state import AircraftState, SimPosition, WindField, WorldState
 from aerolink.sim.world_config import EnergyConfig, WorldToggles
-from aerolink.vehicle import vehicle_cfg
+from aerolink.vehicle import VEHICLE
 
 CALM = WindField(speed_mps=0.0, gust_fraction=0.0)
 
 
-def _make_ac(net: Network, path: list[str], speed: float = 60.0, vtype: str = "passenger") -> AircraftState:
-    from aerolink.vehicle import as_vehicle_type
-
+def _make_ac(net: Network, path: list[str], speed: float = 60.0) -> AircraftState:
     n0 = net.nodes[path[0]]
     ac = AircraftState(
         aircraft_id="t-1",
-        vehicle_type=as_vehicle_type(vtype),
         home_node=path[0],
         status="climbing",
         current_node=None,
@@ -54,7 +51,7 @@ def _fly(
 
 def test_energy_ordering():
     """hover/landing > climb > cruise"""
-    v = vehicle_cfg("passenger")
+    v = VEHICLE
     cruise_per_s = v.cruise_soc_per_m * v.cruise_speed_mps
     assert v.hover_soc_per_s > v.climb_soc_per_s > cruise_per_s
 
@@ -62,15 +59,15 @@ def test_energy_ordering():
 def test_trip_energy_includes_transition(line_network: Network):
     _make_ac(line_network, ["a", "w1"])
     total = line_network.edge_between("a", "w1").length_m
-    energy = trip_energy_estimate(line_network, ["a", "w1"], "passenger", EnergyConfig())
-    vehicle = vehicle_cfg("passenger")
+    energy = trip_energy_estimate(line_network, ["a", "w1"], EnergyConfig())
+    vehicle = VEHICLE
     assert energy > total * vehicle.cruise_soc_per_m
     assert energy == pytest.approx(total * vehicle.cruise_soc_per_m + vehicle.transition_soc)
 
 
 def test_step_drain_phase_ordering(line_network: Network):
     energy = EnergyConfig()
-    vehicle = vehicle_cfg("passenger")
+    vehicle = VEHICLE
     dt = 1.0
 
     # holding: per-second hover drain
@@ -111,9 +108,8 @@ def test_headwind_increases_cruise_drain(line_network: Network):
 def test_low_energy_departure_refused(line_network: Network):
     """A trip that fits the nominal range but leaves less than reserve is refused."""
     energy = EnergyConfig()
-    vehicle_cfg("passenger")
     ac = _make_ac(line_network, ["a", "w1", "w2", "b"])
-    trip = trip_energy_estimate(line_network, ["a", "w1", "w2", "b"], "passenger", energy)
+    trip = trip_energy_estimate(line_network, ["a", "w1", "w2", "b"], energy)
     ac.battery_soc = trip + energy.reserve_soc - 0.001  # just under required
     assert ac.battery_soc < 1.0
     ac.current_node = "a"
@@ -135,13 +131,12 @@ def test_holding_diverts_before_reserve_is_breached(line_network: Network):
     """A long hold forces a low-charge aircraft to declare an emergency and, if no slot frees at
     the destination in time, divert (E1: later than before, at the last safe moment, not at the reserve)."""
     energy = EnergyConfig(reserve_soc=0.20, charge_rate_soc_per_s=0.001)
-    vehicle = vehicle_cfg("passenger")
+    vehicle = VEHICLE
 
     # Position aircraft at the destination node b, queued and holding with low charge.
     nb = line_network.nodes["b"]
     ac = AircraftState(
         aircraft_id="t-1",
-        vehicle_type="passenger",
         home_node="a",
         status="holding",
         current_node=None,
@@ -224,15 +219,5 @@ class _StubAdvisor:
     def __init__(self, network: Network):
         self.network = network
 
-    def request_routes(self, origin: str, destination: str, vehicle_type: str, t_s: float):
-        from aerolink.vehicle import as_vehicle_type
-
-        return self.network.shortest_paths(
-            origin,
-            destination,
-            vehicle_type=as_vehicle_type(vehicle_type),
-            k=1,
-        )
-
-    def suggest(self, ac: AircraftState, from_node: str, t_s: float):
-        return None
+    def request_routes(self, origin: str, destination: str, t_s: float):
+        return self.network.shortest_paths(origin, destination, k=1)

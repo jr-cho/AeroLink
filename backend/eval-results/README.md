@@ -1,30 +1,31 @@
 # Evaluation results
 
-Every number quoted in `docs/ARCHITECTURE.md` (§7, §9, §10) and the README comes from a file in this directory. They are written by the commands below, run from `backend/`. Results are reported as measured; no parameter is tuned to favour AeroLink.
+Every number quoted in the README, `docs/ARCHITECTURE.md` and `docs/HACKATHON.md` comes from a file in this directory. The files are written by the commands below, run from `backend/`. Results are reported as measured: no parameter is tuned to favour AeroLink, and where the AI does not help the files say so.
 
-On macOS set `HF_HUB_OFFLINE=1 OMP_NUM_THREADS=1` for anything that loads the models: torch (Chronos) and LightGBM each bring an OpenMP runtime and clash otherwise.
+**All scenarios are simulated.** `demo_congestion` contains a **synthetic, labeled** corridor slowdown that the route engine is not told about (the AI has to infer it from the aircraft it observes). The other scenarios have none, and there the AI is expected to agree with shortest path.
+
+On macOS set `OMP_NUM_THREADS=1` for anything that loads the model.
 
 | File | What | Command |
 |---|---|---|
-| `m4-results.json` | B0, B1, A1 per scenario (the M4 comparison; A1 uses the `cv` ETAs) | `uv run python -m aerolink.eval.harness --network ../airspace/central-fl-v1.geojson --scenarios scenarios --configs B0 B1 A1` |
-| `m5-ablations.json`, `m5-ablations.md` | B0, B1, A1 to A5 and A5 at 50% acceptance over all 10 scenarios (80 runs). The `.md` table is also copied into ARCHITECTURE §9.3 between its `ablation-table` markers | `uv run python -m aerolink.eval.ablations --update-docs` |
-| `realdata-e5.1.json` | adsb.lol pipeline counts per day: what each filter removed, segments kept | `uv run python -m aerolink.realdata.fetch --days 14` (the raw days are streamed, never stored) |
-| `realdata-e5.2.json` | position head on real held-out days: `cv`, `chronos`, `aerolink-gbm` | `uv run python -m aerolink.realdata.benchmark --forecasters cv chronos aerolink-gbm` |
-| `aerolink-gbm-e5.3.json` | `aerolink-gbm` training manifest and results: position error and coverage (simulated and real held-out), ETA error and coverage in flight and at departure | `uv run python -m aerolink.forecast.train_gbm` (also writes `models/aerolink-gbm/`) |
-| `demand-e5.4.json` | demand forecaster against simple baselines; labelled synthetic | `uv run python -m aerolink.demand.evaluate` |
-| `offroute-e5.5.json` | off-route detection on `rogue_aircraft`: precision, recall and latency of the fixed bounds, the learned tolerance, and the combined AI detector | `uv run python -m aerolink.offroute.evaluate` |
-| `summary-e5.6.json` | route-summary LLM: pass rate of the number check over 50 cases | `uv run python -m aerolink.summary.evaluate` (needs `LLM_MODEL` and `LLM_API_KEY`; `--template-only` needs neither) |
+| `eval.json`, `eval.md` | B0 (shortest path) against AI (`aerolink-gbm` with observed corridor speeds, `C = T + λP`) on every scenario in `backend/scenarios`, with the six M8 metrics: prediction error, congestion detection, ETA error and window coverage, door-to-door route time, how often the AI's recommendation differs from shortest path, and repeatability (two runs, identical digest). Also the demo controls. `eval.md` is the readable table. | `uv run python -m aerolink.eval.harness --network ../airspace/central-fl-v1.geojson --scenarios scenarios --output-dir eval-results` |
+| `demo-route.json` | The demo: origin and destination, the demo aircraft, the departure window (`window_s`, in simulated seconds from the scenario start) in which the AI recommends a different route than shortest path, the two paths, and the simulated one-way flight time on each. `scripts/demo.sh` and the demo end-to-end test read it. | written by the harness above (`--skip-demo` leaves it alone) |
+| `demo-prediction-vs-actual.json` | The demo scenario's predicted against actual corridor traffic per minute, and the predicted against actual arrival times. | the harness above |
+| `aerolink-gbm.json` | `aerolink-gbm` training report: ETA error and p10 to p90 window coverage in flight and at departure on simulated held-out seeds (against `cv`), and position error and coverage on simulated and real held-out data. The manifest of the model itself is `backend/models/aerolink-gbm/manifest.json`. | `OMP_NUM_THREADS=1 uv run python -m aerolink.forecast.train_gbm --seed 42 --train-seeds 1 2 3 4 5 6 --test-seeds 101 102` (also writes `models/aerolink-gbm/`) |
+| `realdata-e5.1.json` | adsb.lol pipeline counts per day: what each filter removed, segments kept. | `uv run python -m aerolink.realdata.fetch --days 14` (the raw days are streamed, never stored) |
+| `realdata-e5.2.json` | Position head on four held-out real days: `cv` against `aerolink-gbm`. **Not re-run after the final retrain**, so treat it as a result for the earlier model. | `uv run python -m aerolink.realdata.benchmark --forecasters cv aerolink-gbm` |
+| `m4-results.json` | Per-scenario, per-config rows in the older harness format. Kept, not replaced by `eval.json` (EPIC-08 report); `GET /api/eval` still reads it (`service/api.py:486`), and EPIC-04 is to switch `/api/eval` to `eval.json`. Note: the file is missing from the working tree now (git shows it deleted, uncommitted). | the older harness; see `git show pre-simplify:backend/eval-results/README.md` |
 
 ## Headlines
 
-- **Ablations (10 scenarios, 161 completed trips):** B1 and A5 produce identical routes and outcomes; no suggestion is offered in any committed scenario. ETA error at departure is 104 s for B1 and 61 s for A2 to A5; p10-p90 window coverage is 84% against 39% for the fixed ±60 s window.
-- **Real data (4 held-out days, 5,000 samples):** mean position error at 30 s is 225 m for `aerolink-gbm`, 287 m for `cv` and 371 m for `chronos`; horizontal coverage 0.77 against 0.11 and 0.50.
-- **Departure ETA windows (simulated held-out, 333 departures):** coverage 0.748 against the 0.80 target, from 207 calibration rows. Below target, and listed as a known limitation.
-- **Off-route (59 flights, 32 injected deviations):** the AI detector reaches precision 1.00 and recall 0.875; the fixed bounds 1.00 and 0.81.
-- **Route summary (50 cases, `qwen3-14b-turbo`):** 47 pass the number check (94%); 3 rejected and replaced by the template; 0 wrong numbers shown.
+- **Demo, B0 against AI** (`eval.md`, `demo_congestion`): both 2,489.5 s door-to-door mean and 2,782 s p95; AI minus B0 +0.0 s. No route win.
+- **Recommendation differs from shortest path** (`eval.md`): 0 of the trips in every scenario, the demo included. The AI equals shortest path in all 9 scenarios (better 0, worse 0).
+- **Demo window and margin** (`demo-route.json`): none. `window_s` is null: the AI recommended a different route at 0 of 120 sampled departures. The file's `win_threshold_s` (60 s) is only the bar a window would have to clear.
+- **Retrained model ETA** (`aerolink-gbm.json`): in flight, mean error 62.4 s against 119.8 s for `cv`, coverage 0.73 against the 0.80 target; at departure, mean error 139.4 s against 190.3 s, coverage 0.74.
+- **Demo ETA coverage** (`eval.json`, AI): 0.10 over 10 flights, mean error 841.4 s, p90 1,160 s.
 
 ## Notes
 
-- The simulator's committed scenarios have 0 loss-of-separation events and 0 no-route answers. The 223 bunching events in the ablation table are spacing violations of the architecture's modelling parameters and are the same in every configuration, because no configuration changes a route.
-- `eval_runs` is not a database table: `/api/eval` serves these files as written.
+- `eval_runs` is not a database table: `/api/eval` serves files from this directory as written.
 - The raw adsb.lol days are never committed. The cleaned segments in `backend/data/adsblol/` are a derived database under ODbL; see the README there.
+- The results of the removed features (the ablation table B0 to A5, the demand forecaster, off-route detection, the route-summary LLM, Chronos) are no longer in this directory; `git show pre-simplify:backend/eval-results/` has them.

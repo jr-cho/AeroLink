@@ -22,8 +22,7 @@ from aerolink.sim.telemetry import TelemetryNoise
 HOUR = default_scenario()
 STRESS = HOUR.with_overrides(
     name="stress",
-    demand=DemandConfig(peak_rate_per_hour=6.0, off_peak_rate_per_hour=6.0, medical_dispatch_mean_interval_s=300),
-    destination_change_probability=0.6,  # enough mid-route changes to exercise the path
+    demand=DemandConfig(peak_rate_per_hour=6.0, off_peak_rate_per_hour=6.0),
     max_hold_s=120,
     pad_turnaround_time_s=120,
 )
@@ -33,15 +32,14 @@ def congested_scenario(net: Network):
     """One slot per vertiport and a fleet that fills them: forces holds and diversions."""
     return STRESS.with_overrides(
         name="congested",
-        seed=4,  # a seed that holds and diverts on central-fl-v1 (re-pick if the network changes)
-        pad_capacity={n: 1 for n in net.nodes_for("passenger")},
-        stand_capacity={n: 0 for n in net.nodes_for("passenger")},  # pad-only: parked aircraft block
-        fleet={"passenger": 6, "medical": 3},
+        seed=14,  # holds and diverts on central-fl-v1 (re-picked in EPIC-03, no medical fleet; was 4)
+        pad_capacity={n: 1 for n in net.destinations()},
+        stand_capacity={n: 0 for n in net.destinations()},  # pad-only: parked aircraft block
+        fleet={"passenger": 6},
         demand=DemandConfig(
             peak_rate_per_hour=6,
             off_peak_rate_per_hour=6,
             return_home_probability=0.0,
-            medical_dispatch_mean_interval_s=600,
         ),
         duration_s=7200,
     )
@@ -110,8 +108,8 @@ def test_all_telemetry_is_contract_valid(which, request):
         Telemetry.model_validate_json(json.dumps(rec))
 
 
-def test_telemetry_ids_unique_and_timestamps_monotonic(stress):
-    assert len({r["message_id"] for r in stress.telemetry}) == len(stress.telemetry)
+def test_telemetry_keys_unique_and_timestamps_monotonic(stress):
+    assert len({(r["aircraft_id"], r["timestamp"]) for r in stress.telemetry}) == len(stress.telemetry)
     by_ac = defaultdict(list)
     for r in stress.telemetry:
         by_ac[r["aircraft_id"]].append(r["timestamp"])
@@ -213,10 +211,10 @@ def test_pad_capacity_never_exceeded(which, request, fl_network: Network):
 
 def test_stress_exercises_every_behaviour(stress):
     seen = set(stress.stats["event_counts"])
-    for kind in ("departure", "arrival", "pad_requested", "landing", "ready", "medical_incident", "destination_change"):
+    for kind in ("departure", "arrival", "pad_requested", "landing", "ready"):
         assert kind in seen, kind
     purposes = {e["purpose"] for e in stress.events if e["kind"] == "arrival"}
-    assert {"passenger", "medical_dispatch"} <= purposes
+    assert "passenger" in purposes
 
 
 def test_congestion_holds_and_diverts(congested):
@@ -237,18 +235,6 @@ def test_landed_aircraft_are_at_their_pad(stress, fl_network: Network):
             assert row["velocity_mps"] == 0
 
 
-def test_medical_response_times_recorded(stress):
-    arr = [e for e in stress.events if e["kind"] == "arrival" and e["purpose"] == "medical_dispatch"]
-    assert arr and all(e["response_time_s"] >= e["flight_time_s"] for e in arr)
-
-
-def test_medical_aircraft_only_visit_medical_sites(stress, fl_network: Network):
-    for e in stress.events:
-        if e["kind"] == "departure":
-            vtype = "medical" if e["aircraft_id"].startswith("sim-m") else "passenger"
-            assert vtype in fl_network.serves(e["destination"])
-
-
 # ---------------------------------------------------------------- variants
 @pytest.mark.parametrize("dt", [0.5, 2.0])
 def test_other_time_steps(fl_network: Network, dt):
@@ -259,7 +245,7 @@ def test_other_time_steps(fl_network: Network, dt):
 
 
 def test_empty_fleet_runs(fl_network: Network):
-    r = run_simulation(fl_network, HOUR.with_overrides(fleet={"passenger": 0, "medical": 0}, duration_s=60))
+    r = run_simulation(fl_network, HOUR.with_overrides(fleet={"passenger": 0}, duration_s=60))
     assert r.telemetry == [] and r.truth == []
 
 
@@ -270,7 +256,7 @@ def test_no_wind_no_demand_is_quiet(fl_network: Network):
         fl_network,
         HOUR.with_overrides(
             wind=WindConfig(0, 0, 0),
-            demand=DemandConfig(peak_rate_per_hour=0, off_peak_rate_per_hour=0, medical_dispatch_mean_interval_s=0),
+            demand=DemandConfig(peak_rate_per_hour=0, off_peak_rate_per_hour=0),
         ),
     )
     assert r.events == [] and r.telemetry == []

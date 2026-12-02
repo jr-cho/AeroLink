@@ -14,16 +14,18 @@ from typing import Any
 
 import yaml
 
-from aerolink.sim.demand import DemandConfig, _time_to_seconds, parse_schedule
+from aerolink.sim.demand import DemandConfig, parse_schedule
 from aerolink.sim.pads import DEFAULT_TURNAROUND_S
 from aerolink.sim.telemetry import TelemetryNoise
 from aerolink.sim.world_config import (
     BackgroundTrafficConfig,
+    CorridorSlowdown,
     EnergyConfig,
     PadBookingConfig,
     SeparationConfig,
     WorldToggles,
 )
+from aerolink.vehicle import DEFAULT_FLEET_COUNT
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 DEFAULT_NETWORK = REPO_ROOT / "airspace" / "central-fl-v1.geojson"
@@ -50,31 +52,36 @@ class Scenario:
     start_time: str = "2026-11-20T07:00:00-05:00"  # local time drives the diurnal demand
     duration_s: float = 3600.0
     dt_s: float = 1.0
-    fleet: dict[str, int] = field(default_factory=lambda: {"passenger": 7, "medical": 3})
-    fleet_staging: dict[str, int] = field(default_factory=dict)  # {site: passenger aircraft based there at t=0}
+    fleet: dict[str, int] = field(
+        default_factory=lambda: {"passenger": DEFAULT_FLEET_COUNT}
+    )  # the one aircraft type, under its legacy key
+    fleet_staging: dict[str, int] = field(default_factory=dict)  # {site: aircraft based there at t=0}
+    # Idle demo aircraft (PLAN-Simplify D16): {site: count} parked at a site, never dispatched by the scripted
+    # simulation (no trips, no background movement). Ids: demo-01, demo-02, ... in site order.
+    demo_aircraft: dict[str, int] = field(default_factory=dict)
     network_file: str | None = None  # relative to the repo root; default central-fl-v1
     pad_turnaround_time_s: float = DEFAULT_TURNAROUND_S
     pad_capacity: dict[str, int] = field(default_factory=dict)
     stand_capacity: dict[str, int] = field(default_factory=dict)  # default: pads (eVTOL), 1 (helipad)
     max_hold_s: float = 600.0  # holding longer than this triggers a diversion
-    suggestion_acceptance_rate: float = 1.0  # ARCHITECTURE §9.1: default 100%
-    destination_change_probability: float = 0.02  # per flight
     cruise_speed_sigma: float = 0.03  # per-leg fractional cruise-speed noise
     route_options: int = 3
     demand: DemandConfig = field(default_factory=DemandConfig)
     wind: WindConfig = field(default_factory=WindConfig)
     telemetry_noise: TelemetryNoise = field(default_factory=TelemetryNoise)
     schedule: list[dict[str, Any]] = field(default_factory=list)
-    # Scripted medical incidents: [{at_local: "HH:MM:SS", node: "<helipad id>"}], each raised once at that
-    # local time. For scenarios that need an emergency at a known place and time.
-    medical_incidents: list[dict[str, str]] = field(default_factory=list)
     world: WorldToggles = field(default_factory=WorldToggles)
     separation: SeparationConfig = field(default_factory=SeparationConfig)
     energy: EnergyConfig = field(default_factory=EnergyConfig)
     pad_booking: PadBookingConfig = field(default_factory=PadBookingConfig)
     background_traffic: BackgroundTrafficConfig = field(default_factory=BackgroundTrafficConfig)
+    # SYNTHETIC scripted slowdowns on named edges (EPIC-08 P2.1). Physics only: no route engine, planner or feature
+    # reads this; a forecaster can learn of a slowdown only from the speeds other aircraft are seen flying.
+    corridor_slowdowns: list[CorridorSlowdown] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        # the simulator reads the slowdowns from its world config: keep that mirror in step with the field
+        object.__setattr__(self, "world", dataclasses.replace(self.world, slowdowns=tuple(self.corridor_slowdowns)))
         if self.duration_s <= 0:
             raise ValueError("duration_s must be positive")
         if self.dt_s <= 0:
@@ -83,22 +90,17 @@ class Scenario:
             raise ValueError("pad_turnaround_time_s must be non-negative")
         if self.max_hold_s <= 0:
             raise ValueError("max_hold_s must be positive")
-        for name in ("suggestion_acceptance_rate", "destination_change_probability"):
-            if not 0.0 <= getattr(self, name) <= 1.0:
-                raise ValueError(f"{name} must be in [0, 1]")
         if not 0.0 <= self.cruise_speed_sigma < 0.5:
             raise ValueError("cruise_speed_sigma must be in [0, 0.5)")
         if self.route_options < 1:
             raise ValueError("route_options must be >= 1")
-        unknown = set(self.fleet) - {"passenger", "medical"}
+        unknown = set(self.fleet) - {"passenger"}
         if unknown:
-            raise ValueError(f"unknown fleet vehicle types: {sorted(unknown)}")
+            raise ValueError(f"unknown fleet keys: {sorted(unknown)}")
         if any(v < 0 for v in self.fleet.values()):
             raise ValueError("fleet counts must be non-negative")
-        for i, item in enumerate(self.medical_incidents):
-            if not isinstance(item, dict) or set(item) != {"at_local", "node"}:
-                raise ValueError(f"medical_incidents[{i}] must have exactly the keys at_local and node")
-            _time_to_seconds(item["at_local"])  # raises on a bad HH:MM:SS
+        if any(v < 0 for v in self.demo_aircraft.values()):
+            raise ValueError("demo_aircraft counts must be non-negative")
         if any(v < 0 for v in self.fleet_staging.values()):
             raise ValueError("fleet_staging counts must be non-negative")
         if sum(self.fleet_staging.values()) > self.fleet.get("passenger", 0):
@@ -143,20 +145,30 @@ def scenario_from_dict(data: dict[str, Any], default_name: str = "default") -> S
     for key, cls in _NESTED.items():
         if key in kwargs:
             sub = kwargs[key] or {}
-            sub_known = {f.name for f in dataclasses.fields(cls)}
+            sub_known = {f.name for f in dataclasses.fields(cls)} - {"slowdowns"}
             bad = set(sub) - sub_known
             if bad:
                 raise ValueError(f"unknown {key} keys: {sorted(bad)}")
             kwargs[key] = cls(**sub)
     if "schedule" in kwargs:
         kwargs["schedule"] = parse_schedule(kwargs["schedule"] or [])
+    if "corridor_slowdowns" in kwargs:
+        items = kwargs["corridor_slowdowns"] or []
+        sd_known = {f.name for f in dataclasses.fields(CorridorSlowdown)}
+        for item in items:
+            bad = set(item) - sd_known
+            if bad:
+                raise ValueError(f"unknown corridor_slowdowns keys: {sorted(bad)}")
+        kwargs["corridor_slowdowns"] = [CorridorSlowdown(**item) for item in items]
     if "fleet" in kwargs:
-        kwargs["fleet"] = {"passenger": 0, "medical": 0, **kwargs["fleet"]}
+        kwargs["fleet"] = {"passenger": 0, **kwargs["fleet"]}
     return Scenario(**kwargs)
 
 
 def scenario_to_dict(scenario: Scenario) -> dict[str, Any]:
-    return dataclasses.asdict(scenario)
+    data = dataclasses.asdict(scenario)
+    data["world"].pop("slowdowns", None)  # the mirror of corridor_slowdowns, not a YAML key
+    return data
 
 
 def load_scenario(path: Path) -> Scenario:

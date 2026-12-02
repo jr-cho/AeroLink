@@ -1,17 +1,7 @@
 import numpy as np
 import pytest
 
-from aerolink.network import Network
-from aerolink.sim.demand import (
-    DemandConfig,
-    choose_incident_site,
-    diurnal_rate_per_hour,
-    find_nearest_idle_medical_aircraft,
-    next_medical_dispatch_s,
-    sample_next_trip_s,
-)
-from aerolink.sim.runner import build_world
-from aerolink.sim.scenarios import Scenario
+from aerolink.sim.demand import DemandConfig, diurnal_rate_per_hour, sample_next_trip_s
 
 CFG = DemandConfig()
 
@@ -95,62 +85,3 @@ def test_horizon_limits_search():
 def test_invalid_demand_config(kwargs):
     with pytest.raises(ValueError):
         DemandConfig(**kwargs)
-
-
-def test_medical_dispatch_interval():
-    rng = np.random.default_rng(0)
-    gaps = [next_medical_dispatch_s(0.0, rng, 1800.0) for _ in range(4000)]
-    assert all(g is not None and g > 0 for g in gaps)
-    assert np.mean([g for g in gaps if g is not None]) == pytest.approx(1800, rel=0.06)
-    assert next_medical_dispatch_s(5.0, rng, 0) is None
-    assert next_medical_dispatch_s(5.0, rng, -1) is None
-
-
-def _world(net: Network, seed=0):
-    return build_world(net, Scenario(), seed)
-
-
-def test_incident_site_is_free_medical_site_without_idle_aircraft(fl_network: Network):
-    world = _world(fl_network)
-    idle = {a.current_node for a in world.aircraft.values() if a.vehicle_type == "medical"}
-    rng = np.random.default_rng(0)
-    for _ in range(100):
-        s = choose_incident_site(world, fl_network, rng)
-        assert s in fl_network.nodes_for("medical") and s not in idle
-        assert world.pads[s].has_free_slot()
-
-
-def test_incident_site_none_when_all_full(fl_network: Network):
-    world = _world(fl_network)
-    for n in fl_network.nodes_for("medical"):
-        world.pads[n].occupants = ["x"] * world.pads[n].capacity
-    assert choose_incident_site(world, fl_network, np.random.default_rng(0)) is None
-
-
-def test_nearest_idle_medical_aircraft(fl_network: Network):
-    world = _world(fl_network)
-    meds = sorted(a for a, s in world.aircraft.items() if s.vehicle_type == "medical")
-    target = next(
-        n for n in sorted(fl_network.nodes_for("medical")) if n not in {world.aircraft[m].current_node for m in meds}
-    )
-
-    def dist(aid):
-        p = fl_network.shortest_paths(world.aircraft[aid].current_node, target, vehicle_type="medical", k=1)
-        return fl_network.route_length_m(p[0])
-
-    expected = min(meds, key=lambda a: (dist(a), a))
-    assert find_nearest_idle_medical_aircraft(world, target, fl_network) == expected
-    # Busy aircraft are skipped.
-    world.aircraft[expected].status = "cruise"
-    assert find_nearest_idle_medical_aircraft(world, target, fl_network) not in (expected, None)
-    for m in meds:
-        world.aircraft[m].status = "turnaround"
-    assert find_nearest_idle_medical_aircraft(world, target, fl_network) is None
-
-
-def test_nearest_never_picks_passenger_aircraft(fl_network: Network):
-    world = _world(fl_network)
-    for a in world.aircraft.values():
-        if a.vehicle_type == "medical":
-            a.status = "cruise"
-    assert find_nearest_idle_medical_aircraft(world, sorted(fl_network.nodes_for("medical"))[0], fl_network) is None

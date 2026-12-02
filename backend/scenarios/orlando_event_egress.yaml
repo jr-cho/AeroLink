@@ -1,5 +1,5 @@
 # Orlando event egress: a downtown arena event ends and a ~30-minute surge of passengers leaves for
-# Lakeland and SunTrax, with two medical emergencies on the same corridor (PLAN E1 story 3).
+# Lakeland and SunTrax (PLAN E1 story 3).
 #
 # PREMISE (user-approved): an event in downtown Orlando ends at 22:00 local on a Saturday night. Air-taxi
 # passengers leave from the two sites serving it, ev-parramore (downtown) and ev-orl (Orlando Executive).
@@ -19,7 +19,7 @@
 #   default peaks) -> ~36 departures an hour region-wide at the daily peak.
 # * Fleet: passenger aircraft needed = departures per hour x block time. Block time (flight + landing +
 #   turnaround) is ~0.55 h for the 70-100 km legs here -> ~20 aircraft; 24 gives the event operator a
-#   few spare. Medical: 4, as in sebring_race_weekend (standby for a large crowd).
+#   few spare.
 # * Staging: an operator expecting the event positions aircraft at the venue. 10 passenger aircraft at
 #   ev-parramore and 10 at ev-orl (the two sites the surge starts from); the other 4 are spread as in every
 #   scenario. Both sites get 10 stands, one per staged aircraft, so all pads stay free for takeoffs and landings.
@@ -30,8 +30,6 @@
 # * Surge: 20 departures in 30 minutes (one every 90 s, alternating origins: 40 an hour, a bit above the 36 an
 #   hour regional peak, because an event ends all at once). 5 flights per origin-destination pair every 360 s:
 #   10 to Lakeland (2 pads) and 10 to SunTrax (4 pads). Each origin sends 10, which is the aircraft it holds.
-# * Medical: two scripted emergencies on the I-4 corridor, 22:12 at AdventHealth Celebration (hp-77fl) and
-#   22:24 at Lakeland Regional (hp-7fd7), inside the surge. Random dispatches are off so there are exactly two.
 # * Background demand: 0.1 trip requests per aircraft per hour (below the 0.3 daytime off-peak default:
 #   late-night baseline), so the surge dominates.
 # * Wind 4 m/s from 90 deg (calm evening), the other settings are the committed scenarios' defaults.
@@ -42,7 +40,6 @@ duration_s: 7200
 dt_s: 1.0
 fleet:
   passenger: 24
-  medical: 4
 fleet_staging:
   ev-parramore: 10
   ev-orl: 10
@@ -53,8 +50,6 @@ stand_capacity:
   ev-suntrax: 10
 pad_turnaround_time_s: 180
 max_hold_s: 600
-suggestion_acceptance_rate: 1.0
-destination_change_probability: 0.02
 cruise_speed_sigma: 0.03
 route_options: 3
 demand:
@@ -64,7 +59,6 @@ demand:
   evening_peak_hour: 18.0
   peak_width_h: 1.5
   return_home_probability: 0.5
-  medical_dispatch_mean_interval_s: 0
 wind:
   speed_mps: 4.0
   direction_deg: 90.0
@@ -80,11 +74,6 @@ world:
   arrival_metering: true
   schedules: true
   background_traffic: false
-medical_incidents:
-  - at_local: "22:12:00"
-    node: "hp-77fl"
-  - at_local: "22:24:00"
-    node: "hp-7fd7"
 schedule:
   - aircraft: "passenger"
     origin: "ev-parramore"

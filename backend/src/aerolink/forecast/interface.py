@@ -11,8 +11,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from aerolink.contracts import VehicleType
-
 
 @dataclass(frozen=True)
 class PositionPrediction:
@@ -58,14 +56,13 @@ class Forecaster(Protocol):
 
     @property
     def name(self) -> str:
-        """Short identifier, e.g. ``cv`` or ``chronos-2-small``."""
+        """Short identifier, e.g. ``cv`` or ``aerolink-gbm``."""
         ...
 
     def predict_position(
         self,
         track: list[tuple[float, float, float]],
         t_s: float,
-        vehicle_type: VehicleType,
         horizons_s: list[int] | None = None,
     ) -> list[PositionPrediction]:
         """Return position predictions for the requested horizons.
@@ -79,7 +76,6 @@ class Forecaster(Protocol):
         self,
         path: list[str],
         origin_t_s: float,
-        vehicle_type: VehicleType,
         track: list[tuple[float, float, float]] | None = None,
         current_speed_mps: float | None = None,
     ) -> EtaPrediction:

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/live-snapshot.schema.json",
+  "title": "Live snapshot",
+  "description": "WS /ws/live (Ops): the state of the whole airspace, about once a second.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "server_time",
+    "forecaster",
+    "degraded",
+    "sim",
+    "aircraft",
+    "flights",
+    "traffic",
+    "flight_results"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "server_time": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "forecaster": {
+      "$ref": "common.schema.json#/$defs/forecaster"
+    },
+    "degraded": {
+      "type": "boolean"
+    },
+    "sim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scenario",
+        "state",
+        "sim_time_s"
+      ],
+      "properties": {
+        "scenario": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sim_time_s": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "aircraft": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/live_aircraft"
+      }
+    },
+    "flights": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/flight_summary"
+      }
+    },
+    "traffic": {
+      "$ref": "traffic.schema.json"
+    },
+    "flight_results": {
+      "type": "array",
+      "items": {
+        "$ref": "flight.schema.json"
+      }
+    }
+  }
+}

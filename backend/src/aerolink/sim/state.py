@@ -13,7 +13,6 @@ from uuid import UUID
 
 import numpy as np
 
-from aerolink.contracts import VehicleType
 from aerolink.network import Edge
 
 Status = Literal[
@@ -55,7 +54,7 @@ class FlightLeg:
         return self.edge.length_m
 
 
-FlightPurpose = Literal["passenger", "medical_dispatch", "medical_return", "reposition"]
+FlightPurpose = Literal["passenger", "reposition"]
 
 
 @dataclass
@@ -69,11 +68,7 @@ class FlightPlan:
     eta_by_node: dict[str, float]
     purpose: FlightPurpose = "passenger"
     revision: int = 0
-    accepted_suggestion: bool = False
     diverted: bool = False
-    destination_changed: bool = False
-    # Index into ``path`` of the node at which a pilot destination change fires.
-    destination_change_at: int | None = None
     dispatch_t: float | None = None
     flown: list[str] = field(default_factory=list)  # nodes already passed, origin first
 
@@ -81,7 +76,6 @@ class FlightPlan:
 @dataclass
 class AircraftState:
     aircraft_id: str
-    vehicle_type: VehicleType
     home_node: str
     status: Status
     current_node: str | None  # pad node while on a pad, else None
@@ -117,6 +111,9 @@ class AircraftState:
     predicted_total_s: float | None = None  # B1 advisory prediction at departure
     pending_destination: str | None = None  # trip waiting for the battery to charge
     low_energy_emergency: bool = False  # reached its reserve while holding: first in line for a pad slot
+    demo: bool = (
+        False  # idle demo aircraft (PLAN-Simplify D16): parked at its pad, never dispatched by the scripted sim
+    )
 
     @property
     def airborne(self) -> bool:

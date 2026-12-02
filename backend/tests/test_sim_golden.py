@@ -36,8 +36,12 @@ SCENARIO = Path(__file__).resolve().parents[1] / "scenarios" / "nominal_day.yaml
 #               predicted_arrival_s and predicted_window_s. With (2) removed the digest is 51284143...,
 #               the output of the tree with only (1), so (2) is the whole of the later change.
 #               All toggles off: 6bd2e819...
-GOLDEN = "96fce3ab7b28c614ab9872a17c6aff778b0156e4c079f1703ef34a40d35e9724"
-GOLDEN_ALL_OFF = "6bd2e819d1d75b17104a33473ef5c41f9f519b80fd76d7c4add81b91b4c0ac9a"
+#   59a4f15a... EPIC-03 (PLAN-Simplify D7/D8/D16), regenerated once: one aircraft type (no medical fleet, dispatches or
+#               incidents), no suggestion or destination-change behaviour, flat v5 telemetry records, and three idle
+#               demo aircraft in nominal_day.yaml (their parked telemetry is part of the digest; without them it is
+#               cba4ff16...). All toggles off: e722037e... (17ab10e4... without the demo aircraft).
+GOLDEN = "59a4f15aee50c8abf364e30a596d430c1eb8eca0f6fe1b9e3c6068f6ce453192"
+GOLDEN_ALL_OFF = "e722037ea021d358353ee01a6fc0b000616f9bc223708628cc77ca36a8039221"
 
 
 def test_nominal_day_golden_digest():

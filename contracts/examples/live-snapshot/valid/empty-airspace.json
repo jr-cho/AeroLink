@@ -1,0 +1,19 @@
+{
+  "schema_version": "5.0",
+  "server_time": "2026-11-24T12:30:10Z",
+  "forecaster": "aerolink-gbm",
+  "degraded": false,
+  "sim": {
+    "scenario": "demo_congestion",
+    "state": "running",
+    "sim_time_s": 10.0
+  },
+  "aircraft": [],
+  "flights": [],
+  "traffic": {
+    "schema_version": "5.0",
+    "forecast_time": "2026-11-24T12:30:10Z",
+    "edges": []
+  },
+  "flight_results": []
+}

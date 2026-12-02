@@ -3,8 +3,8 @@
 import pytest
 from conftest import make_network, site, wp
 
+from aerolink import vehicle
 from aerolink.network import Edge, Network
-from aerolink.vehicle import vehicle_cfg
 
 
 def test_edges_are_hashable_and_immutable(fl_network: Network):
@@ -41,46 +41,45 @@ def test_geometry_starts_at_source_node(fl_network: Network):
 
 
 def test_same_source_and_target_returns_no_route(fl_network: Network):
-    assert fl_network.shortest_paths("ev-orl", "ev-orl", vehicle_type="passenger") == []
+    assert fl_network.shortest_paths("ev-orl", "ev-orl") == []
 
 
 @pytest.mark.parametrize("k", [0, -1])
 def test_non_positive_k_returns_nothing(fl_network: Network, k: int):
-    assert fl_network.shortest_paths("ev-orl", "ev-lal", vehicle_type="passenger", k=k) == []
+    assert fl_network.shortest_paths("ev-orl", "ev-lal", k=k) == []
 
 
 def test_unknown_nodes_return_no_route(fl_network: Network):
-    assert fl_network.shortest_paths("nope", "ev-lal", vehicle_type="passenger") == []
-    assert fl_network.shortest_paths("ev-orl", "nope", vehicle_type="passenger") == []
+    assert fl_network.shortest_paths("nope", "ev-lal") == []
+    assert fl_network.shortest_paths("ev-orl", "nope") == []
     assert not fl_network.is_reachable("nope", "ev-lal")
 
 
 def test_paths_are_sorted_distinct_simple_and_within_range(fl_network: Network):
-    for vtype in ("passenger", "medical"):
-        sites = sorted(fl_network.nodes_for(vtype))
-        for s in sites[:4]:
-            for t in sites[-4:]:
-                paths = fl_network.shortest_paths(s, t, vehicle_type=vtype, k=5)
-                lengths = [fl_network.route_length_m(p) for p in paths]
-                assert lengths == sorted(lengths)
-                assert len({tuple(p) for p in paths}) == len(paths)
-                for p in paths:
-                    assert p[0] == s and p[-1] == t
-                    assert len(set(p)) == len(p)
-                    assert fl_network.route_length_m(p) <= vehicle_cfg(vtype).range_m
+    sites = sorted(fl_network.destinations())
+    for s in sites[:4]:
+        for t in sites[-4:]:
+            paths = fl_network.shortest_paths(s, t, k=5)
+            lengths = [fl_network.route_length_m(p) for p in paths]
+            assert lengths == sorted(lengths)
+            assert len({tuple(p) for p in paths}) == len(paths)
+            for p in paths:
+                assert p[0] == s and p[-1] == t
+                assert len(set(p)) == len(p)
+                assert fl_network.route_length_m(p) <= vehicle.VEHICLE.range_m
 
 
 def test_paths_never_transit_landing_sites(fl_network: Network):
-    sites = set(fl_network.nodes_for("passenger")) | set(fl_network.nodes_for("medical"))
-    for s in sorted(fl_network.nodes_for("medical"))[:5]:
-        for t in sorted(fl_network.nodes_for("medical"))[-5:]:
-            for p in fl_network.shortest_paths(s, t, vehicle_type="medical", k=3):
+    sites = set(fl_network.destinations())
+    for s in sorted(sites)[:5]:
+        for t in sorted(sites)[-5:]:
+            for p in fl_network.shortest_paths(s, t, k=3):
                 assert not sites & set(p[1:-1])
 
 
 def test_route_length_and_time_of_trivial_path(fl_network: Network):
     assert fl_network.route_length_m(["ev-orl"]) == 0.0
-    assert fl_network.est_time_s(["ev-orl"], "passenger") == 0.0
+    assert fl_network.est_time_s(["ev-orl"]) == 0.0
 
 
 def test_routing_skips_paths_through_sites_but_finds_detours():
@@ -91,19 +90,19 @@ def test_routing_skips_paths_through_sites_but_finds_detours():
         "b": site(28.0, -80.8, ["passenger"]),
     }
     net = make_network(nodes, [("a", "m", 1000), ("m", "b", 1000), ("a", "w", 3000), ("w", "b", 3000)])
-    assert net.shortest_paths("a", "b", vehicle_type="passenger", k=3) == [["a", "w", "b"]]
+    assert net.shortest_paths("a", "b", k=3) == [["a", "w", "b"]]
 
 
 def test_range_cutoff_stops_enumeration():
     nodes = {"a": site(28.0, -81.0, ["passenger"]), "w": wp(28.1, -81.0), "b": site(28.2, -81.0, ["passenger"])}
     net = make_network(nodes, [("a", "w", 100_000), ("w", "b", 100_000)])
-    assert net.shortest_paths("a", "b", vehicle_type="passenger") == []
+    assert net.shortest_paths("a", "b") == []
 
 
 def test_disconnected_network_has_no_route():
     nodes = {"a": site(28.0, -81.0, ["passenger"]), "b": site(28.2, -81.0, ["passenger"])}
     net = make_network(nodes, [])
-    assert net.shortest_paths("a", "b", vehicle_type="passenger") == []
+    assert net.shortest_paths("a", "b") == []
     assert not net.is_reachable("a", "b")
 
 
