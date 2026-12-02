@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { DISCLAIMER_VERSION } from "./mock/shapes.ts";
-import { mapReady, mapSettled, noHorizontalScroll, openPilot, pairUrl, requestOrlando } from "./pilot-helpers.ts";
+import { mapReady, mapSettled, noHorizontalScroll, openPilot, openWhy, pairUrl, pickDestination, requestOrlando } from "./pilot-helpers.ts";
 import { agreeingOption, PILOT_SHOTS, setupPilot } from "./pilot-mock.ts";
 
 const BANNER = "Prototype · advisory only · not certified · not for flight · not ATC";
@@ -39,10 +39,11 @@ test("disclaimer modal on first pairing fits", async ({ page }, info) => {
 });
 
 test("request, options with compare, flight and result card at this width", async ({ page }, info) => {
-  test.setTimeout(90_000); // five screenshots, each after the software-GL map has settled
+  test.setTimeout(180_000); // five screenshots, each after the software-GL map has settled (guidance is a pitched 3D map: slow under parallel load)
   const m = await openPilot(page, { basemap: true });
   await mapReady(page);
-  await expect(page.getByRole("button", { name: "Leave aircraft" })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Settings" })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "AI", exact: true })).toBeInViewport();
   await shoot(page, "request", info.project.name);
 
   await requestOrlando(page);
@@ -53,12 +54,13 @@ test("request, options with compare, flight and result card at this width", asyn
   await shoot(page, "options-map", info.project.name);
   await page.getByRole("button", { name: "Go", exact: true }).scrollIntoViewIfNeeded();
   await shoot(page, "options", info.project.name);
-  await page.getByTestId("compare").scrollIntoViewIfNeeded();
+  await openWhy(page);
   await page.getByTestId("explanation").scrollIntoViewIfNeeded();
   // the map is full screen behind the floating card, so the routes stay in view while the comparison is read
   await expect(page.getByTestId("map")).toBeInViewport({ ratio: 0.9 });
   await mapSettled(page, true);
   await shoot(page, "compare", info.project.name);
+  await page.getByRole("button", { name: "Back to the route options" }).click();
 
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await expect(page.getByTestId("flight-panel")).toBeVisible();
@@ -67,6 +69,7 @@ test("request, options with compare, flight and result card at this width", asyn
 
   m.land(true);
   await expect(page.getByTestId("result-card")).toBeVisible();
+  await mapSettled(page, false);
   await shoot(page, "result-card", info.project.name);
 });
 
@@ -85,6 +88,7 @@ test("the degraded notice and an inline error fit", async ({ page }, info) => {
   await expect(page.getByTestId("degraded")).toBeVisible();
   await shoot(page, "degraded", info.project.name);
   m.routeFail = { status: 500, body: { detail: { error: "internal", message: "x" } } };
-  await page.getByRole("button", { name: "Find routes" }).click();
+  await page.getByRole("button", { name: "Back to destinations" }).click();
+  await pickDestination(page, "Orlando Executive Airport");
   await expect(page.getByTestId("plan-error")).toBeVisible();
 });

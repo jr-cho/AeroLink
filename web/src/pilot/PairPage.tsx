@@ -20,25 +20,25 @@ function Scanner({ onCode }: { onCode: (url: URL) => void }) {
   useEffect(() => {
     const el = view.current;
     if (!el) return;
-    let cancelled = false;
+    let canceled = false;
     let stop: (() => void) | null = null;
     setState("starting");
     setMessage(null);
-    startScanner(el, checkAircraftUrl, (url) => latest.current(url), (text) => !cancelled && setMessage(text))
+    startScanner(el, checkAircraftUrl, (url) => latest.current(url), (text) => !canceled && setMessage(text))
       .then((s) => {
-        if (cancelled) s();
+        if (canceled) s();
         else {
           stop = s;
           setState("on");
         }
       })
       .catch((e: unknown) => {
-        if (cancelled) return;
+        if (canceled) return;
         setState("failed");
         setMessage(cameraMessage(e));
       });
     return () => {
-      cancelled = true;
+      canceled = true;
       stop?.();
     };
   }, [attempt]);

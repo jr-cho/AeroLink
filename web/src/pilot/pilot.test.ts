@@ -47,7 +47,7 @@ describe("network helpers", () => {
 
 describe("route lines", () => {
   const coords = nodeCoords(net);
-  it("draws an identity line plus one coloured line per segment; the recommended one is heavier", () => {
+  it("draws an identity line plus one colored line per segment; the recommended one is heavier", () => {
     const [rec, short] = twoOptions();
     const a = optionLines(rec!, coords, { selected: false });
     const b = optionLines(short!, coords, { selected: false });

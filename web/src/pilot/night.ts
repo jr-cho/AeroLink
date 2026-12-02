@@ -1,4 +1,4 @@
-/** Night mode for the pilot screen: follows `prefers-color-scheme: dark` until the pilot taps the moon/sun, then is remembered per device. */
+/** Night mode for the pilot screen: follows `prefers-color-scheme: dark` until the pilot chooses Day or Night in Settings, then is remembered per device (Settings: Auto / Day / Night). */
 import { useCallback, useEffect, useState } from "react";
 
 export const NIGHT_KEY = "aerolink.pilot.night";
@@ -26,7 +26,18 @@ function systemDark(): boolean {
   }
 }
 
-export function useNight(): { night: boolean; toggle: () => void } {
+export type Appearance = "auto" | "day" | "night";
+
+/** The stored value of a mode: night "1", day "0", auto none (the key is removed). */
+export function storedFor(mode: Appearance): string | null {
+  return mode === "night" ? "1" : mode === "day" ? "0" : null;
+}
+
+export function modeOf(stored: string | null): Appearance {
+  return stored === "1" ? "night" : stored === "0" ? "day" : "auto";
+}
+
+export function useNight(): { night: boolean; mode: Appearance; setMode: (m: Appearance) => void } {
   const [stored, setStored] = useState<string | null>(readStored);
   const [dark, setDark] = useState(systemDark);
 
@@ -43,14 +54,15 @@ export function useNight(): { night: boolean; toggle: () => void } {
   }, []);
 
   const night = resolveNight(stored, dark);
-  const toggle = useCallback(() => {
-    const next = night ? "0" : "1";
+  const setMode = useCallback((m: Appearance) => {
+    const next = storedFor(m);
     setStored(next);
     try {
-      localStorage.setItem(NIGHT_KEY, next);
+      if (next === null) localStorage.removeItem(NIGHT_KEY);
+      else localStorage.setItem(NIGHT_KEY, next);
     } catch {
       /* private mode: the choice lasts for this visit only */
     }
-  }, [night]);
-  return { night, toggle };
+  }, []);
+  return { night, mode: modeOf(stored), setMode };
 }

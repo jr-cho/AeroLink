@@ -1,4 +1,4 @@
-/* Design tokens: plain black and white. Colour lives only on the map (src/shared/colors.ts) and in the logo. */
+/* Design tokens: plain black and white. Color lives only on the map (src/shared/colors.ts) and in the logo. */
 :root {
   --bg: #ffffff;
   --bg-subtle: #f6f6f6;

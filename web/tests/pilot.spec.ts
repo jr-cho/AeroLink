@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { DISCLAIMER_VERSION } from "./mock/shapes.ts";
-import { drawnRoutes, mapReady, openPilot, pairUrl, pickDestination, requestOrlando } from "./pilot-helpers.ts";
+import { drawnRoutes, expandTrip, mapReady, openPilot, openSettings, openWhy, pairUrl, pickDestination, requestOrlando } from "./pilot-helpers.ts";
 import { agreeingOption, AIRCRAFT_ID, CALLSIGN, EXPLANATION, flightOf, GOOD_CODE, LIMITED_CODE, OPT_AI, OPT_SHORT, setupPilot, twoOptions, type ResultCase } from "./pilot-mock.ts";
 
 // ---------------------------------------------------------------------------------------------- pairing
@@ -10,6 +10,9 @@ test("deep link pairs, strips the code from the URL and shows the paired header"
   m.pairDelay = 600;
   await page.goto(pairUrl());
   await expect(page.getByText(`Connecting to ${AIRCRAFT_ID}`)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
+  await page.getByRole("button", { name: "I understand" }).click(); // pairing asks for the disclaimer again
+  await openSettings(page);
   await expect(page.getByTestId("pilot-callsign")).toHaveText(CALLSIGN);
   await expect(page.getByTestId("pilot-aircraft-id")).toHaveText(AIRCRAFT_ID);
   await expect(page).toHaveURL(/\/pilot$/);
@@ -44,10 +47,12 @@ test("manual entry accepts a lower-case code with dashes; Leave aircraft goes to
   await page.getByLabel("Aircraft ID").fill(AIRCRAFT_ID);
   await page.getByLabel("Pairing code").fill("good-code-01");
   await page.getByRole("button", { name: "Pair", exact: true }).click();
-  await expect(page.getByTestId("pilot-callsign")).toHaveText(CALLSIGN);
+  await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
   expect(m.pairPosts).toEqual([{ aircraft_id: AIRCRAFT_ID, code: GOOD_CODE }]);
   m.ackVersion = DISCLAIMER_VERSION;
   await page.getByRole("button", { name: "I understand" }).click();
+  await openSettings(page);
+  await expect(page.getByTestId("pilot-callsign")).toHaveText(CALLSIGN);
   await page.getByRole("button", { name: "Leave aircraft" }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("heading", { name: "AeroLink", level: 1 })).toBeVisible();
@@ -81,6 +86,9 @@ test("the in-app scanner pairs from a decoded QR link", async ({ page }) => {
   await page.evaluate(() => ((window as any).__qrFake = "https://elsewhere.example/device/demo-01?code=GOODCODE01"));
   await expect(page.getByTestId("scan-message")).toHaveText("That code is for another site.");
   await page.evaluate((u) => ((window as any).__qrFake = `${location.origin}${u}`), pairUrl());
+  await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
+  await page.getByRole("button", { name: "I understand" }).click(); // pairing asks for the disclaimer again
+  await openSettings(page);
   await expect(page.getByTestId("pilot-callsign")).toHaveText(CALLSIGN);
   expect(m.pairPosts).toEqual([{ aircraft_id: AIRCRAFT_ID, code: GOOD_CODE }]);
 });
@@ -106,13 +114,13 @@ test("a 401 in the middle of the session sends the pilot to the landing page wit
   const m = await openPilot(page);
   m.expire = true;
   await pickDestination(page, "Orlando Executive Airport");
-  await page.getByRole("button", { name: "Find routes" }).click();
   await expect(page).toHaveURL(/\/\?notice=expired$/);
   await expect(page.getByTestId("landing-notice")).toContainText("Your pilot session ended");
 });
 
 test("the socket closing with 4401 (code rotated) also ends the session", async ({ page }) => {
   const m = await openPilot(page);
+  await openSettings(page);
   await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "live");
   m.endSession();
   await expect(page.getByTestId("landing-notice")).toBeVisible();
@@ -131,9 +139,10 @@ test("the pilot disclaimer shows on first pairing, not after a reload, and again
   expect(m.ackPosts).toEqual([{ version: DISCLAIMER_VERSION }]);
 
   await page.reload();
-  await expect(page.getByTestId("pilot-callsign")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Settings" })).toBeVisible();
   await expect(modal).toBeHidden();
 
+  await openSettings(page);
   await page.getByRole("button", { name: "Leave aircraft" }).click();
   await page.goto(pairUrl());
   await expect(modal).toBeVisible();
@@ -152,8 +161,9 @@ test("recommended differs from shortest: badges, both routes on the map, T/P/lam
   await openPilot(page);
   await mapReady(page);
   await expect(page.getByTestId("origin")).toHaveText("Lakeland Linder Intl Airport");
-  await expect(page.getByRole("radio", { name: "Lakeland Linder Intl Airport" })).toHaveCount(0); // not its own destination
-  await expect(page.getByText("Departure")).toBeVisible();
+  await page.getByRole("button", { name: "Destinations", exact: true }).click();
+  await expect(page.getByTestId("destinations").getByRole("button", { name: "Lakeland Linder Intl Airport" })).toHaveCount(0); // not its own destination
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await requestOrlando(page);
 
   const rec = page.getByTestId("option-recommended");
@@ -169,7 +179,7 @@ test("recommended differs from shortest: badges, both routes on the map, T/P/lam
   await expect(rec).toContainText("(likely ");
   await expect(rec).toContainText("25 min");
 
-  // the map draws every option: one identity line each, the recommended one heavier, plus coloured segments
+  // the map draws every option: one identity line each, the recommended one heavier, plus colored segments
   await expect.poll(async () => (await drawnRoutes(page)).filter((r) => r.id.endsWith(":base")).length).toBe(3);
   const lines = await drawnRoutes(page);
   const base = (id: string) => lines.find((l) => l.id === `${id}:base`)!;
@@ -177,9 +187,8 @@ test("recommended differs from shortest: badges, both routes on the map, T/P/lam
   expect(base(OPT_SHORT).color).toBe("#8430ce");
   expect(base(OPT_AI).width).toBeGreaterThan(base(OPT_SHORT).width);
   expect(lines.some((l) => l.id.startsWith(`${OPT_SHORT}:seg`) && l.color === "#d93025")).toBe(true); // heavy leg drawn red
-  await expect(page.getByTestId("map-legend")).toContainText("Recommended");
-  await expect(page.getByTestId("map-legend")).toContainText("Shortest path");
 
+  await openWhy(page);
   const cmp = page.getByTestId("compare");
   await expect(cmp.getByTestId("col-recommended")).toHaveText("Recommended (advisory)");
   await expect(cmp.getByTestId("col-shortest")).toHaveText("Shortest path");
@@ -200,6 +209,7 @@ test("choosing another option moves the segments list and the highlighted route"
   await mapReady(page);
   await requestOrlando(page);
   await page.getByTestId("option-shortest").click();
+  await openWhy(page);
   await expect(page.getByTestId("segments")).toContainText("Heavy");
   await expect.poll(async () => (await drawnRoutes(page)).find((l) => l.id === `${OPT_SHORT}:base`)?.width).toBe(9);
 });
@@ -210,6 +220,7 @@ test("recommended equals shortest: the page says the AI agrees with the shortest
   await requestOrlando(page);
   await expect(page.getByTestId("agree").first()).toHaveText("AI agrees with shortest path");
   await expect(page.getByTestId("option-recommended")).toContainText("Shortest path");
+  await openWhy(page);
   await expect(page.getByTestId("compare").getByTestId("col-both")).toBeVisible();
 });
 
@@ -222,12 +233,13 @@ test("a degraded response shows the notice", async ({ page }) => {
 
 test("destination search filters the list", async ({ page }) => {
   await openPilot(page);
-  await expect(page.getByTestId("destinations").getByRole("radio")).toHaveCount(5);
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(page.getByRole("searchbox", { name: "Search destinations" })).toBeFocused();
+  await expect(page.getByTestId("destinations").getByRole("button")).toHaveCount(5);
   await page.getByRole("searchbox", { name: "Search destinations" }).fill("tampa");
-  await expect(page.getByTestId("destinations").getByRole("radio")).toHaveCount(1);
+  await expect(page.getByTestId("destinations").getByRole("button")).toHaveCount(1);
   await page.getByRole("searchbox", { name: "Search destinations" }).fill("zzz");
   await expect(page.getByText("No matching site.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Find routes" })).toBeDisabled();
 });
 
 // ----------------------------------------------------------------------------------- errors and retry
@@ -237,7 +249,6 @@ test("no route shows an inline message and another destination can be tried", as
   m.routeOptions = () => [];
   m.routeOver = { reason: "the aircraft has no position yet" };
   await pickDestination(page, "Orlando Executive Airport");
-  await page.getByRole("button", { name: "Find routes" }).click();
   await expect(page.getByTestId("plan-error")).toContainText("No route found: the aircraft has no position yet");
   m.routeOptions = twoOptions;
   m.routeOver = {};
@@ -248,9 +259,8 @@ test("no route shows an inline message and another destination can be tried", as
 
 test("a 500 and a network error each show a message and retry works", async ({ page }) => {
   const m = await openPilot(page);
-  await pickDestination(page, "Orlando Executive Airport");
   m.routeFail = { status: 500, body: { detail: { error: "internal", message: "boom" } } };
-  await page.getByRole("button", { name: "Find routes" }).click();
+  await pickDestination(page, "Orlando Executive Airport");
   await expect(page.getByTestId("plan-error")).toContainText("AeroLink had a problem (HTTP 500)");
   m.routeFail = { status: 0, body: null };
   await page.getByRole("button", { name: "Try again" }).click();
@@ -264,7 +274,6 @@ test("a 422 on the route request is shown with the API's words", async ({ page }
   const m = await openPilot(page);
   m.routeFail = { status: 422, body: { detail: { error: "not_a_destination", message: "ev-x is not a site an aircraft can fly to" } } };
   await pickDestination(page, "Orlando Executive Airport");
-  await page.getByRole("button", { name: "Find routes" }).click();
   await expect(page.getByTestId("plan-error")).toContainText("That destination isn't available");
 });
 
@@ -294,9 +303,11 @@ test("select posts the option id and the request id; the flight shows live ETA a
   await page.getByRole("button", { name: "Go", exact: true }).click();
   await expect(page.getByTestId("flight-panel")).toContainText("Flying to Orlando Executive Airport");
   expect(m.flightPosts).toHaveLength(1);
-  expect(m.flightPosts[0]).toMatchObject({ schema_version: "5.0", aircraft_id: AIRCRAFT_ID, option_id: OPT_AI, request_id: m.routePosts[0].request_id });
+  expect(m.flightPosts[0]).toMatchObject({ schema_version: "5.0", aircraft_id: AIRCRAFT_ID, option_id: OPT_AI, request_id: m.routePosts.at(-1).request_id });
+  await expandTrip(page);
   await expect(page.getByTestId("eta-predicted")).toBeVisible();
   await expect(page.getByTestId("eta-shift")).toHaveText("30 s later");
+  await page.getByRole("button", { name: /congestion ahead/ }).click();
   await expect(page.getByTestId("flight-segments").locator("li")).toHaveCount(8);
   // the map keeps only the flight's route now
   await expect.poll(async () => new Set((await drawnRoutes(page)).map((r) => r.id.split(":")[0])).size).toBe(1);
@@ -321,12 +332,12 @@ test("select posts the option id and the request id; the flight shows live ETA a
   expect(m.endPosts).toHaveLength(0);
   await page.getByRole("button", { name: "End flight" }).click();
   await page.getByRole("button", { name: "Yes, end flight" }).click();
-  await expect(page.getByRole("heading", { name: "Where to?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Favorites" })).toBeVisible();
   expect(m.endPosts).toEqual(["c0ffee00-1234-4abc-8def-0123456789ab"]);
   await expect(page.getByTestId("result-card")).toHaveCount(0);
   // a later snapshot that is idle again keeps it idle
   m.push();
-  await expect(page.getByRole("heading", { name: "Where to?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Favorites" })).toBeVisible();
   await expect(page.getByTestId("result-card")).toHaveCount(0);
 });
 
@@ -335,6 +346,7 @@ test("an unreachable End flight shows its error and the flight stays", async ({ 
   await requestOrlando(page);
   await page.getByRole("button", { name: "Go", exact: true }).click();
   m.endFail = { status: 500, body: { detail: { error: "internal", message: "x" } } };
+  await expandTrip(page);
   await page.getByRole("button", { name: "End flight" }).click();
   await page.getByRole("button", { name: "Yes, end flight" }).click();
   await expect(page.getByTestId("flight-error")).toContainText("Could not end the flight");
@@ -346,9 +358,10 @@ test("a unit aircraft's planned flight is ended without the simulation prompt", 
   m.flight = flightOf(twoOptions()[0]!, "planned");
   await page.reload();
   await expect(page.getByTestId("flight-panel")).toContainText("Flight planned to Orlando Executive Airport");
+  await expandTrip(page);
   await expect(page.getByTestId("eta-live")).toHaveText("not available yet");
   await page.getByRole("button", { name: "End flight" }).click();
-  await expect(page.getByRole("heading", { name: "Where to?" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Favorites" })).toBeVisible();
   expect(m.endPosts).toHaveLength(1);
 });
 
@@ -370,8 +383,10 @@ test("landing, AI route faster: the result card shows predicted vs actual and th
   // ready for a new request: the destination is the new origin
   await card.getByRole("button", { name: /New request from Orlando Executive Airport/ }).click();
   await expect(page.getByTestId("origin")).toHaveText("Orlando Executive Airport");
-  await expect(page.getByRole("radio", { name: "Orlando Executive Airport" })).toHaveCount(0);
-  await expect(page.getByRole("radio", { name: "Lakeland Linder Intl Airport" })).toBeVisible();
+  await page.getByRole("button", { name: "Destinations", exact: true }).click();
+  const dests = page.getByTestId("destinations");
+  await expect(dests.getByRole("button", { name: "Orlando Executive Airport" })).toHaveCount(0);
+  await expect(dests.getByRole("button", { name: "Lakeland Linder Intl Airport" })).toBeVisible();
   m.push();
   await expect(page.getByTestId("result-card")).toHaveCount(0);
 });

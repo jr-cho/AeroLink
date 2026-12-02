@@ -165,7 +165,8 @@ export class PilotMock {
   endPosts: string[] = [];
   logoutPosts = 0;
   sockets: WebSocketRoute[] = [];
-  private lastResponse: RouteResponse | null = null;
+  /** Every route response by request id: the Favorites tiles ask for routes too, so "the last one" is not the one being flown. */
+  private responses = new Map<string, RouteResponse>();
 
   private opts: PilotOptions;
 
@@ -179,6 +180,15 @@ export class PilotMock {
 
   me(): PilotMe {
     return { aircraft_id: AIRCRAFT_ID, callsign: CALLSIGN, kind: this.kind, expires_at: iso(T0 + 12 * 3600_000), disclaimer_ack_version: this.ackVersion, aircraft: this.aircraft, flight: this.flight };
+  }
+
+  /** `GET /api/traffic`: a predicted level per corridor (cycling light, moderate, heavy), the same in every horizon. */
+  traffic() {
+    const levels: TrafficLevel[] = ["low", "low", "moderate", "heavy"];
+    const edges = NETWORK.features
+      .filter((f: any) => f.geometry.type === "LineString" && f.properties.kind === "corridor")
+      .map((f: any, i: number) => ({ edge: `${f.properties.from}->${f.properties.to}`, now: levels[i % 4]!, in_15_min: levels[(i + 1) % 4]!, in_30_min: levels[(i + 2) % 4]! }));
+    return { schema_version: "5.0", forecast_time: iso(T0), edges };
   }
 
   snapshot(): PilotSnapshot {
@@ -238,7 +248,7 @@ export class PilotMock {
       this.ackVersion = null;
       return json(route, 200, { aircraft_id: AIRCRAFT_ID, callsign: CALLSIGN, expires_at: iso(T0 + 12 * 3600_000) });
     }
-    if (path.startsWith("/api/pilot/") || path === "/api/network" || path === "/api/routes" || path.startsWith("/api/flights")) {
+    if (path.startsWith("/api/pilot/") || path === "/api/network" || path === "/api/traffic" || path === "/api/routes" || path.startsWith("/api/flights")) {
       if (!this.paired || this.expire) return apiErr(401, "session_required", "pair this screen first");
     }
     if (path === "/api/pilot/me") return json(route, 200, this.me());
@@ -254,19 +264,20 @@ export class PilotMock {
       return route.fulfill({ status: 204 });
     }
     if (path === "/api/network") return json(route, 200, NETWORK);
+    if (path === "/api/traffic") return json(route, 200, this.traffic());
     if (path === "/api/routes" && method === "POST") {
       const b = body();
       this.routePosts.push(b);
       if (this.routeFail) return this.routeFail.body ? json(route, this.routeFail.status, this.routeFail.body) : route.abort("failed");
       const resp = routeResponse(b, this.routeOptions(), this.routeOver);
-      this.lastResponse = resp;
+      this.responses.set(resp.request_id, resp);
       return json(route, 200, resp);
     }
     if (path === "/api/flights" && method === "POST") {
       const b = body();
       this.flightPosts.push(b);
       if (this.flightFail) return json(route, this.flightFail.status, this.flightFail.body);
-      const option = this.lastResponse?.options.find((o) => o.option_id === b.option_id);
+      const option = this.responses.get(b.request_id)?.options.find((o) => o.option_id === b.option_id);
       if (!option) return apiErr(404, "unknown_route", "that option was not offered for this request");
       this.flight = flightOf(option, "flying");
       this.aircraft = { ...this.aircraft, status: "flying" };

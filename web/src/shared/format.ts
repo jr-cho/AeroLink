@@ -9,7 +9,7 @@ export function fmtDuration(seconds: number): string {
 }
 
 /** Aviation units (user decision 2026-11-26): distance in nautical miles, speed in knots, altitude in feet.
- *  The backend stays SI (metres, m/s); every screen formats through these. */
+ *  The backend stays SI (meters, m/s); every screen formats through these. */
 export const M_PER_NM = 1852;
 export function fmtNm(m: number): string {
   const nm = m / M_PER_NM;

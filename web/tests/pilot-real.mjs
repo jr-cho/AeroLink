@@ -41,12 +41,15 @@ try {
     await p.getByLabel("Aircraft ID").fill(AIRCRAFT);
     await p.getByLabel("Pairing code").fill(`${code.slice(0, 5)}-${code.slice(5)}`.toLowerCase());
     await p.getByRole("button", { name: "Pair", exact: true }).click();
+    await p.getByRole("button", { name: "Settings" }).waitFor();
+    await p.getByRole("button", { name: "I understand" }).click();
+    await p.getByRole("button", { name: "Settings" }).click(); // callsign and connection live in the Settings sheet
     await p.getByTestId("pilot-callsign").waitFor();
     log("manual entry paired as", await p.getByTestId("pilot-callsign").innerText());
-    await p.getByRole("button", { name: "I understand" }).click();
     await p.getByTestId("connection").and(p.locator("[data-state=live]")).waitFor({ timeout: 15_000 });
     log("pilot socket state: live");
     await p.reload();
+    await p.getByRole("button", { name: "Settings" }).click();
     await p.getByTestId("pilot-callsign").waitFor();
     log("after reload: disclaimer modal count", await p.getByTestId("disclaimer-modal").count());
     await p.getByRole("button", { name: "Leave aircraft" }).click();
@@ -75,17 +78,20 @@ try {
   });
   const u = new URL(pairingUrl);
   await page.goto(`${BASE}${u.pathname}${u.search}`);
-  await page.getByTestId("pilot-callsign").waitFor();
-  log("paired as", await page.getByTestId("pilot-callsign").innerText(), "url now", new URL(page.url()).pathname + new URL(page.url()).search);
+  await page.getByRole("button", { name: "Settings" }).waitFor();
+  log("paired, url now", new URL(page.url()).pathname + new URL(page.url()).search);
   await page.getByTestId("disclaimer-modal").waitFor();
   await page.screenshot({ path: `${OUT}/real-disclaimer.png` });
   await page.getByRole("button", { name: "I understand" }).click();
   await page.getByTestId("map").waitFor();
   log("origin shown:", await page.getByTestId("origin").innerText());
+  await page.getByRole("button", { name: "Settings" }).click();
+  log("paired as", await page.getByTestId("pilot-callsign").innerText());
+  await page.keyboard.press("Escape");
 
   // 4. Request the route.
-  await page.getByRole("radio", { name: DEST_NAME }).check();
-  await page.getByRole("button", { name: "Find routes" }).click();
+  await page.getByRole("button", { name: "Destinations", exact: true }).click();
+  await page.getByTestId("destinations").getByRole("button", { name: DEST_NAME }).click(); // asks for routes straight away
   await Promise.race([page.getByTestId("options").waitFor(), page.getByTestId("plan-error").waitFor()]);
   if (await page.getByTestId("plan-error").count()) {
     log("PLAN ERROR:", await page.getByTestId("plan-error").innerText());
@@ -94,13 +100,15 @@ try {
     await page.waitForTimeout(1500);
     log("options:\n" + (await page.getByTestId("options").innerText()).replace(/\n+/g, " | "));
     log("recommended badge on:", await page.locator("[data-testid=option-recommended]").count(), "shortest option:", await page.locator("[data-testid=option-shortest]").count(), "agree banner:", await page.getByTestId("agree").count());
+    await page.getByRole("button", { name: "Why this route" }).click();
     log("compare:\n" + (await page.getByTestId("compare").innerText()).replace(/\n+/g, " | "));
+    await page.getByRole("button", { name: "Back to the route options" }).click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: `${OUT}/real-1-options${process.env.PHONE ? "-phone" : ""}.png` });
 
     // 5. Fly it and wait for the result card.
     if (process.env.FLY !== "0") {
-      await page.getByRole("button", { name: "Use this route" }).click();
+      await page.getByRole("button", { name: "Go", exact: true }).click();
       await Promise.race([page.getByTestId("flight-panel").waitFor(), page.getByTestId("plan-error").waitFor()]);
       if (await page.getByTestId("plan-error").count()) log("START ERROR:", await page.getByTestId("plan-error").innerText());
       else {

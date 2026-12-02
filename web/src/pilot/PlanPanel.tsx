@@ -1,12 +1,18 @@
-/** Request routes to a destination, compare the ranked options, and pick one. */
-import { Navigation, Search } from "lucide-react";
+/**
+ * Before a flight: Favorites / Search / Destinations (browse), the search and destination list, and the route preview
+ * (route option cards with the AI-predicted arrival, a big Go button, "Why this route"). Choosing a destination asks for
+ * routes straight away.
+ */
+import { Check, ChevronLeft, ChevronRight, House, Info, Loader2, MapPin, PlaneLanding, Search, Sparkles, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client.ts";
 import type { Flight, RouteOption, RouteResponse } from "../api/types.ts";
 import { TRAFFIC_COLOR, TRAFFIC_LABEL } from "../shared/colors.ts";
-import { fmtClock, fmtDuration, fmtNm } from "../shared/format.ts";
+import { fmtClock, fmtDuration } from "../shared/format.ts";
 import { failureText, isSessionLost } from "./errors.ts";
-import { optionKind, OPTION_COLOR, siteName, uuid, worstLevel, type Site } from "./helpers.ts";
+import { fmtClockShort, fmtTripNm } from "./guidance.ts";
+import { favoriteSites, optionKind, shortSiteName, siteName, uuid, worstLevel, type Site } from "./helpers.ts";
+import { M_PER_NM } from "../shared/format.ts";
 
 export interface Plan {
   request_id: string;
@@ -17,6 +23,10 @@ export interface Plan {
 interface Props {
   aircraftId: string;
   origin: Site | null;
+  /** where the aircraft is, for ordering the Favorites tiles */
+  position: { lat: number; lon: number } | null;
+  /** the site this aircraft started the session at */
+  homeId: string | null;
   sites: Site[];
   names: ReadonlyMap<string, string>;
   plan: Plan | null;
@@ -27,12 +37,14 @@ interface Props {
 }
 
 const BADGE_LABEL = { recommended: "Recommended", shortest: "Shortest path", other: "Alternative" } as const;
+const TILE_COLORS = ["#00c0ff", "#af6c38", "#8e6bd0"] as const;
 
 function Badges({ o }: { o: RouteOption }) {
   return (
-    <span className="badges">
+    <span className="o-badges">
       {o.is_recommended && <span className="badge recommended">Recommended</span>}
-      {o.is_shortest && <span className="badge shortest">Shortest path</span>}
+      {o.is_shortest && <span className="badge">Shortest path</span>}
+      {!o.is_recommended && !o.is_shortest && <span className="badge">{BADGE_LABEL.other}</span>}
     </span>
   );
 }
@@ -53,8 +65,7 @@ export function Compare({ recommended, shortest }: { recommended: RouteOption; s
     ["ETA", (o) => fmtClock(o.eta.time)],
   ];
   return (
-    <section className="card" aria-labelledby="compare-title" data-testid="compare">
-      <h2 id="compare-title">Why this route</h2>
+    <section className="why" aria-label="Why this route" data-testid="compare">
       {same ? (
         <p className="agree" data-testid="agree">
           AI agrees with shortest path
@@ -92,37 +103,89 @@ export function Compare({ recommended, shortest }: { recommended: RouteOption; s
   );
 }
 
-export function PlanPanel({ aircraftId, origin, sites, names, plan, onPlan, onSelect, onFlight, onSessionLost }: Props) {
-  const [dest, setDest] = useState<string | null>(null);
+/** "8 min", "1h 35m": the AI-predicted travel time on a Favorites tile. */
+export function fmtTileTime(seconds: number): string {
+  const m = Math.max(1, Math.round(seconds / 60));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** AI-predicted travel time to each tile's site (the recommended option of a route request), once per origin. undefined = loading, null = unavailable. */
+function useTileTimes(aircraftId: string, ids: readonly string[], enabled: boolean): Map<string, string | null> {
+  const [times, setTimes] = useState<Map<string, string | null>>(new Map());
+  const key = ids.join("|");
+  useEffect(() => {
+    if (!enabled || !ids.length) return;
+    let canceled = false;
+    setTimes(new Map());
+    for (const id of ids) {
+      void api
+        .routes({ schema_version: "5.0", message_id: uuid(), request_id: uuid(), aircraft_id: aircraftId, timestamp: new Date().toISOString(), destination_node: id })
+        .then((r) => {
+          if (canceled) return;
+          const opts = r.ok && r.data.status === "ok" ? r.data.options : [];
+          const pick = opts.find((o) => o.is_recommended) ?? opts[0];
+          setTimes((m) => new Map(m).set(id, pick ? fmtTileTime(pick.cost.travel_time_s) : null));
+        });
+    }
+    return () => {
+      canceled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aircraftId, key, enabled]);
+  return times;
+}
+
+type View = "browse" | "search" | "dest";
+
+export function PlanPanel({ aircraftId, origin, position, homeId, sites, names, plan, onPlan, onSelect, onFlight, onSessionLost }: Props) {
+  const [view, setView] = useState<View>("browse");
+  const [why, setWhy] = useState(false);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<"routes" | "flight" | null>(null);
+  const [busyDest, setBusyDest] = useState<string | null>(null);
+  const [lastDest, setLastDest] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const optionsRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const hasPlan = plan !== null;
-  // New routes arrive below the request: bring them into view in the card.
+
   useEffect(() => {
-    if (hasPlan) optionsRef.current?.scrollIntoView?.({ block: "start" });
+    if (view === "search") searchRef.current?.focus();
+  }, [view]);
+  useEffect(() => {
+    if (!hasPlan) setWhy(false);
   }, [hasPlan]);
 
   const choices = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = view === "search" ? query.trim().toLowerCase() : "";
     return sites.filter((s) => s.id !== origin?.id && (!q || s.name.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)));
-  }, [sites, origin, query]);
+  }, [sites, origin, query, view]);
 
-  async function request() {
-    if (!dest || busy) return;
+  const tiles = useMemo(() => favoriteSites(sites, position, homeId, origin?.id ?? null), [sites, position, homeId, origin]);
+  const tileTimes = useTileTimes(
+    aircraftId,
+    useMemo(() => tiles.map((t) => t.id), [tiles]),
+    !hasPlan && view === "browse",
+  );
+
+  async function request(dest: string) {
+    if (busy) return;
     setBusy("routes");
+    setBusyDest(dest);
+    setLastDest(dest);
     setError(null);
     onPlan(null);
     const request_id = uuid();
     const r = await api.routes({ schema_version: "5.0", message_id: uuid(), request_id, aircraft_id: aircraftId, timestamp: new Date().toISOString(), destination_node: dest });
     setBusy(null);
+    setBusyDest(null);
     if (!r.ok) {
       if (isSessionLost(r)) return onSessionLost();
+      setView((v) => (v === "browse" ? "dest" : v));
       return setError(failureText(r, "get routes"));
     }
     const resp = r.data;
     if (resp.status !== "ok" || !resp.options?.length) {
+      setView((v) => (v === "browse" ? "dest" : v));
       return setError(resp.status === "error" ? `No routes: ${resp.reason ?? "the route service reported an error"}.` : `No route found${resp.reason ? `: ${resp.reason}` : ""}. Choose another destination.`);
     }
     const pick = resp.options.find((o) => o.is_recommended) ?? resp.options[0]!;
@@ -144,104 +207,44 @@ export function PlanPanel({ aircraftId, origin, sites, names, plan, onPlan, onSe
     onFlight(r.data);
   }
 
+  function back() {
+    setError(null);
+    setWhy(false);
+    onPlan(null);
+    setView("browse");
+  }
+
   const options = plan?.response.options ?? [];
   const selected = options.find((o) => o.option_id === plan?.selectedId);
   const recommended = options.find((o) => o.is_recommended);
   const shortest = options.find((o) => o.is_shortest);
+  const destName = siteName(names, plan?.response.options[0]?.path.at(-1) ?? "");
 
-  return (
-    <>
-      <section className="card" aria-labelledby="request-title">
-        <h2 id="request-title">Where to?</h2>
-        <dl className="kv-list">
-          <div className="kv">
-            <dt>From</dt>
-            <dd data-testid="origin">{origin ? origin.name : "Current position"}</dd>
-          </div>
-          <div className="kv">
-            <dt>Departure</dt>
-            <dd>Now</dd>
-          </div>
-        </dl>
-        <label className="search-field">
-          <span className="sr-only">Search destinations</span>
-          <Search size={16} aria-hidden="true" />
-          <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search destinations" aria-label="Search destinations" />
-        </label>
-        <div role="radiogroup" aria-label="Destination" className="dest-list" data-testid="destinations">
-          {choices.map((s) => (
-            <label key={s.id} className={`dest ${dest === s.id ? "on" : ""}`}>
-              <input type="radio" name="destination" value={s.id} checked={dest === s.id} onChange={() => setDest(s.id)} />
-              <span>{s.name}</span>
-            </label>
-          ))}
-          {!choices.length && <p className="muted small">No matching site.</p>}
-        </div>
-        <button type="button" className="btn primary wide" disabled={!dest || busy !== null} onClick={() => void request()}>
-          <Navigation size={16} aria-hidden="true" /> {busy === "routes" ? "Finding routes…" : "Find routes"}
-        </button>
-      </section>
+  const errorCard = error && (
+    <div className="card inline-error" role="alert" data-testid="plan-error">
+      <TriangleAlert size={20} aria-hidden="true" />
+      <p className="form-error">{error}</p>
+      <button type="button" className="btn small-btn" onClick={() => void (plan ? useRoute() : request(lastDest ?? ""))} disabled={busy !== null || (!plan && !lastDest)}>
+        Try again
+      </button>
+    </div>
+  );
 
-      {error && (
-        <div className="card inline-error" role="alert" data-testid="plan-error">
-          <p className="form-error">{error}</p>
-          <button type="button" className="btn" onClick={() => void (plan ? useRoute() : request())} disabled={busy !== null}>
-            Try again
+  // ------------------------------------------------------------------------------------------------ S3b why this route
+  if (plan && why && recommended) {
+    return (
+      <div className="col" data-view="why">
+        <div className="card head-card">
+          <button type="button" className="round-small" onClick={() => setWhy(false)} aria-label="Back to the route options">
+            <ChevronLeft aria-hidden="true" />
           </button>
+          <h2 id="why-title">Why this route</h2>
         </div>
-      )}
-
-      {plan && (
-        <>
-          {plan.response.degraded && (
-            <p className="degraded" role="status" data-testid="degraded">
-              Prediction model unavailable: ranking uses a simple baseline
-            </p>
-          )}
-          <section className="card" aria-labelledby="options-title" ref={optionsRef}>
-            <h2 id="options-title">Route options to {siteName(names, plan.response.options[0]?.path.at(-1) ?? dest ?? "")}</h2>
-            <div role="radiogroup" aria-label="Route options" className="options" data-testid="options">
-              {options.map((o) => {
-                const kind = optionKind(o);
-                const level = worstLevel(o.segments);
-                return (
-                  <label key={o.option_id} className={`option ${plan.selectedId === o.option_id ? "on" : ""}`} data-testid={`option-${kind}`} style={{ borderLeftColor: OPTION_COLOR[kind] }}>
-                    <input type="radio" name="route-option" value={o.option_id} checked={plan.selectedId === o.option_id} onChange={() => onSelect(o.option_id)} />
-                    <span className="option-body">
-                      <span className="option-head">
-                        <Badges o={o} />
-                        {!o.is_recommended && !o.is_shortest && <span className="badge">{BADGE_LABEL.other}</span>}
-                      </span>
-                      <span className="option-line">
-                        AI-predicted arrival <strong>{fmtClock(o.eta.time)}</strong>
-                      </span>
-                      <span className="option-line muted">
-                        (likely {fmtClock(o.eta.p10)} to {fmtClock(o.eta.p90)})
-                      </span>
-                      <span className="option-line">
-                        AI-predicted congestion: <LevelDot level={level} /> {TRAFFIC_LABEL[level]}
-                      </span>
-                      <span className="option-line">
-                        {fmtDuration(o.cost.travel_time_s)} · {fmtNm(o.distance_m)}
-                      </span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-            {recommended && shortest && recommended.option_id === shortest.option_id && <p className="agree small">AI agrees with shortest path</p>}
-            <div className="go-bar">
-              <button type="button" className="btn primary wide go" disabled={!selected || busy !== null} onClick={() => void useRoute()}>
-                {busy === "flight" ? "Starting…" : "Go"}
-              </button>
-            </div>
-          </section>
-
-          {recommended && <Compare recommended={recommended} shortest={shortest} />}
-
+        <div className="card scroll-card">
+          <Compare recommended={recommended} shortest={shortest} />
           {selected && (
-            <section className="card" aria-labelledby="segments-title">
-              <h2 id="segments-title">Predicted congestion when you reach each leg</h2>
+            <>
+              <h3>Predicted congestion when you reach each leg</h3>
               <ul className="segments" data-testid="segments">
                 {selected.segments.map((s) => (
                   <li key={`${s.from}-${s.to}`}>
@@ -255,11 +258,181 @@ export function PlanPanel({ aircraftId, origin, sites, names, plan, onPlan, onSe
                   </li>
                 ))}
               </ul>
-            </section>
+            </>
           )}
+        </div>
+      </div>
+    );
+  }
 
-        </>
-      )}
-    </>
+  // ------------------------------------------------------------------------------------------------ S3 route preview
+  if (plan) {
+    return (
+      <div className="col" data-view="preview">
+        <div className="card head-card">
+          <button type="button" className="round-small" onClick={back} aria-label="Back to destinations">
+            <ChevronLeft aria-hidden="true" />
+          </button>
+          <div className="head-text">
+            <h2 id="options-title">To {destName}</h2>
+            <span className="from">
+              From <span data-testid="origin">{origin ? origin.name : "Current position"}</span>
+            </span>
+          </div>
+        </div>
+        {plan.response.degraded && (
+          <p className="card degraded" role="status" data-testid="degraded">
+            Prediction model unavailable: ranking uses a simple baseline
+          </p>
+        )}
+        {errorCard}
+        <div role="radiogroup" aria-label="Route options" className="options" data-testid="options">
+          {options.map((o) => {
+            const kind = optionKind(o);
+            const level = worstLevel(o.segments);
+            const on = plan.selectedId === o.option_id;
+            const minutes = Math.round(o.cost.travel_time_s / 60);
+            return (
+              <label key={o.option_id} className={`option ${on ? "on" : ""} kind-${kind}`} data-testid={`option-${kind}`}>
+                <input type="radio" name="route-option" value={o.option_id} checked={on} onChange={() => onSelect(o.option_id)} />
+                <span className="swatch" aria-hidden="true" />
+                <span className="o-body">
+                  <span className="o-top">
+                    <Badges o={o} />
+                    {on && <Check className="o-check" aria-hidden="true" />}
+                  </span>
+                  <span className="o-main" aria-hidden="true">
+                    <span className="ai-mark">
+                      <Sparkles size={14} /> AI
+                    </span>
+                    <b className="o-time">{fmtClockShort(o.eta.time)}</b>
+                    <span className="o-unit">arrival</span>
+                    <span className="o-trip">
+                      <b>{minutes}</b> <span className="o-unit">min</span> <b>{fmtTripNm(o.distance_m)}</b> <span className="o-unit">NM</span>
+                    </span>
+                  </span>
+                  <span className="o-likely" aria-hidden="true">
+                    likely {fmtClockShort(o.eta.p10)} to {fmtClockShort(o.eta.p90)}
+                  </span>
+                  <span className="o-cong" aria-hidden="true">
+                    <LevelDot level={level} /> {TRAFFIC_LABEL[level]} congestion
+                  </span>
+                  <span className="sr-only">
+                    AI-predicted arrival {fmtClock(o.eta.time)} (likely {fmtClock(o.eta.p10)} to {fmtClock(o.eta.p90)}). AI-predicted congestion: {TRAFFIC_LABEL[level]}. {fmtDuration(o.cost.travel_time_s)}, {(o.distance_m / M_PER_NM).toFixed(1)} NM.
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+          {recommended && shortest && recommended.option_id === shortest.option_id && (
+            <p className="agree-row" data-testid="agree">
+              AI agrees with shortest path
+            </p>
+          )}
+        </div>
+        <button type="button" className="row-card row-why" onClick={() => setWhy(true)} disabled={!recommended}>
+          <Info className="row-icon" aria-hidden="true" />
+          <span className="row-label">Why this route</span>
+          <ChevronRight className="row-chev" aria-hidden="true" />
+        </button>
+        <button type="button" className="go-btn" disabled={!selected || busy !== null} onClick={() => void useRoute()}>
+          {busy === "flight" ? (
+            <>
+              <Loader2 className="spin" aria-hidden="true" /> Starting…
+            </>
+          ) : (
+            "Go"
+          )}
+        </button>
+      </div>
+    );
+  }
+
+  // ------------------------------------------------------------------------------------------------ S2 search / destinations
+  if (view !== "browse") {
+    return (
+      <div className="col" data-view={view}>
+        <p className="sr-only">
+          From <span data-testid="origin">{origin ? origin.name : "Current position"}</span>
+        </p>
+        <div className="card list-card">
+          <div className="list-head">
+            <button
+              type="button"
+              className="round-small"
+              onClick={() => {
+                setView("browse");
+                setQuery("");
+                setError(null);
+              }}
+              aria-label="Back"
+            >
+              <ChevronLeft aria-hidden="true" />
+            </button>
+            {view === "search" ? (
+              <label className="search-field">
+                <span className="sr-only">Search destinations</span>
+                <Search size={20} aria-hidden="true" />
+                <input ref={searchRef} type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search destinations" aria-label="Search destinations" />
+                {query && (
+                  <button type="button" className="clear" aria-label="Clear search" onClick={() => setQuery("")}>
+                    <X size={18} aria-hidden="true" />
+                  </button>
+                )}
+              </label>
+            ) : (
+              <h2 id="dest-title">Destinations</h2>
+            )}
+          </div>
+          {errorCard}
+          <div className="dest-list" data-testid="destinations">
+            {choices.map((s) => (
+              <button key={s.id} data-site-id={s.id} type="button" className={`dest ${lastDest === s.id && busyDest === s.id ? "on" : ""}`} onClick={() => void request(s.id)} disabled={busy !== null}>
+                <MapPin className="row-icon" aria-hidden="true" />
+                <span className="dest-name">{s.name}</span>
+                {busyDest === s.id && <Loader2 className="spin dest-spin" aria-hidden="true" />}
+              </button>
+            ))}
+            {!choices.length && <p className="muted none">No matching site.</p>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ------------------------------------------------------------------------------------------------ S1 browse
+  return (
+    <div className="col" data-view="browse">
+      <p className="sr-only">
+        From <span data-testid="origin">{origin ? origin.name : "Current position"}</span>
+      </p>
+      <section className="card fav-card" aria-labelledby="fav-title">
+        <h2 id="fav-title">Favorites</h2>
+        <div className="tiles" style={{ gridTemplateColumns: `repeat(${Math.max(1, tiles.length)}, minmax(0, 1fr))` }}>
+          {tiles.map((t, i) => {
+            const time = tileTimes.get(t.id);
+            const Icon = t.id === homeId ? House : PlaneLanding;
+            return (
+              <button key={t.id} data-site-id={t.id} type="button" className="tile" onClick={() => void request(t.id)} disabled={busy !== null} aria-label={time ? `${t.name}, ${time}` : t.name}>
+                <span className="tile-disc" style={{ background: TILE_COLORS[i % TILE_COLORS.length] }}>
+                  {busyDest === t.id ? <Loader2 className="spin" aria-hidden="true" /> : <Icon aria-hidden="true" />}
+                </span>
+                <span className="tile-name">{shortSiteName(t.name)}</span>
+                <span className="tile-time">{time === undefined ? "…" : (time ?? "")}</span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+      <div className="grow" />
+      <button type="button" className="row-card" onClick={() => setView("search")}>
+        <Search className="row-icon" aria-hidden="true" />
+        <span className="row-label">Search</span>
+      </button>
+      <button type="button" className="row-card" onClick={() => setView("dest")}>
+        <MapPin className="row-icon" aria-hidden="true" />
+        <span className="row-label">Destinations</span>
+      </button>
+    </div>
   );
 }

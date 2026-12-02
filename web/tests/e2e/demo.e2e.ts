@@ -161,7 +161,10 @@ test("the PLAN section 5 demonstration, steps 0 to 6", async ({ browser }) => {
     await expect(pilot.getByTestId("disclaimer-modal")).toBeVisible({ timeout: 30_000 });
     await shot(pilot, "0-pilot-disclaimer");
     await pilot.getByRole("button", { name: "I understand" }).click();
+    await expect(pilot.getByRole("button", { name: "Settings" })).toBeVisible({ timeout: 15_000 });
+    await pilot.getByRole("button", { name: "Settings" }).click(); // the callsign lives in the Settings sheet
     await expect(pilot.getByTestId("pilot-callsign")).not.toHaveText("", { timeout: 15_000 });
+    await pilot.keyboard.press("Escape");
     expect(new URL(pilot.url()).search, "the pairing code is not left in the URL").not.toContain("code=");
     await expect(pilot.getByTestId("map")).toBeVisible();
     const overflow = await pilot.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -173,9 +176,10 @@ test("the PLAN section 5 demonstration, steps 0 to 6", async ({ browser }) => {
   let agrees = false;
   await test.step("1. the pilot requests the demo destination: options with a Recommended badge; 'AI agrees with shortest path' when it is the shortest", async () => {
     // The scripted traffic needs a few seconds after the restart before a flight can start; the request itself works at once.
-    await expect(pilot.getByTestId("origin")).toBeVisible();
-    await pilot.locator(`input[name=destination][value="${route.destination}"]`).check();
-    await pilot.getByRole("button", { name: "Find routes" }).click();
+    await expect(pilot.getByTestId("origin")).toBeAttached();
+    await pilot.getByRole("button", { name: "Destinations", exact: true }).click();
+    // choosing a destination asks for routes straight away
+    await pilot.locator(`[data-testid=destinations] [data-site-id="${route.destination}"]`).click();
     await expect(pilot.getByTestId("options")).toBeVisible({ timeout: 30_000 });
     await expect(pilot.getByTestId("plan-error")).toHaveCount(0);
     await expect(pilot.getByTestId("option-recommended"), "exactly one option is Recommended").toHaveCount(1);
@@ -198,6 +202,7 @@ test("the PLAN section 5 demonstration, steps 0 to 6", async ({ browser }) => {
 
   // -------------------------------------------------------------------------------------------------- step 2
   await test.step("2. the compare panel shows T, P, lambda and C, and the explanation text", async () => {
+    await pilot.getByRole("button", { name: "Why this route" }).click();
     const compare = pilot.getByTestId("compare");
     await expect(compare).toBeVisible();
     if (agrees) await expect(pilot.getByTestId("col-both")).toBeVisible();
@@ -214,13 +219,14 @@ test("the PLAN section 5 demonstration, steps 0 to 6", async ({ browser }) => {
     expect(text.trim().length, "the explanation text is shown").toBeGreaterThan(20);
     await compare.scrollIntoViewIfNeeded();
     await shot(pilot, "3-pilot-compare");
+    await pilot.getByRole("button", { name: "Back to the route options" }).click();
   });
 
   // -------------------------------------------------------------------------------------------------- step 3
-  await test.step("3. Use this route: the demo aircraft flies it through the simulator (moves on the pilot side and in the Ops state)", async () => {
+  await test.step("3. Go: the demo aircraft flies it through the simulator (moves on the pilot side and in the Ops state)", async () => {
     const start = (await state()).find((a) => a.id === aircraftId);
     expect(start, `${aircraftId} is in the Ops state`).toBeTruthy();
-    await pilot.getByRole("button", { name: "Use this route" }).click();
+    await pilot.getByRole("button", { name: "Go", exact: true }).click();
     await expect(pilot.getByTestId("flight-panel")).toBeVisible({ timeout: 30_000 });
     await expect(pilot.getByTestId("flight-error")).toHaveCount(0);
     // In the Ops state (`GET /api/state`): the aircraft is flying and its position changes.

@@ -1,27 +1,59 @@
-/** `/pilot`: the AeroLink-Pilot dashboard for the aircraft this screen is paired with (D16, PLAN M6). */
-import { LocateFixed, LogOut, Moon, Sun } from "lucide-react";
+/** `/pilot`: the AeroLink-Pilot screen for the aircraft this screen is paired with (D16, PLAN M6). A full-bleed map with floating cards. */
+import { Minus, Navigation, Plus, Settings, Sparkles } from "lucide-react";
 import type { Map as MlMap } from "maplibre-gl";
 import * as maplibregl from "maplibre-gl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client.ts";
-import type { Flight, LiveAircraft, NetworkCollection, PilotMe, PilotSnapshot } from "../api/types.ts";
+import type { Flight, LiveAircraft, NetworkCollection, PilotMe, PilotSnapshot, TrafficLevel } from "../api/types.ts";
 import { DisclaimerModal } from "../disclaimer/DisclaimerModal.tsx";
 import { useDisclaimer } from "../disclaimer/DisclaimerProvider.tsx";
 import { AppShell } from "../layout/AppShell.tsx";
-import { MapView, type MapRoute } from "../map/MapView.tsx";
-import { indexNetwork } from "../map/network.ts";
+import { MapView, setPuckSize, type MapRoute } from "../map/MapView.tsx";
+import { corridorLevels, indexNetwork } from "../map/network.ts";
 import { navigate } from "../router.tsx";
 import { FlightPanel } from "./FlightPanel.tsx";
-import { currentSite, destinationSites, nodeCoords, optionKind, OPTION_COLOR, optionLines } from "./helpers.ts";
-import { PlanPanel, type Plan } from "./PlanPanel.tsx";
+import { buildGuide, cardinalShort, corridorHighways } from "./guidance.ts";
+import { currentSite, destinationSites, edgeGeometry, favoriteSites, nodeCoords, optionLines } from "./helpers.ts";
+import { puckDiameter } from "./puckSize.ts";
 import { useNight } from "./night.ts";
+import { PlanPanel, type Plan } from "./PlanPanel.tsx";
+import { Shield } from "./Shield.tsx";
+import { AiSheet, SettingsSheet } from "./Sheets.tsx";
 import { usePilotSocket } from "./usePilotSocket.ts";
 import "./pilot.css";
 
-const CONNECTION_LABEL = { live: "Live", reconnecting: "Reconnecting…", offline: "Offline" } as const;
 const NO_MAP_ROUTES: MapRoute[] = [];
-const DOT_CLASS = { live: "", reconnecting: "warn", offline: "bad" } as const;
-const LEGEND_LABEL = { recommended: "Recommended", shortest: "Shortest path", other: "Alternative" } as const;
+const NO_LEVELS: ReadonlyMap<string, TrafficLevel> = new Map();
+const GUIDE_PITCH = 55;
+const GUIDE_ZOOM = 11.5;
+const NM_M = 1852;
+const REFOLLOW_MS = 10_000;
+
+/** An HTML marker on the map whose content is React. */
+function MapMarker({ map, lngLat, anchor, offset, children, className }: { map: MlMap | null; lngLat: [number, number]; anchor: maplibregl.PositionAnchor; offset?: [number, number]; children: ReactNode; className: string }) {
+  const el = useMemo(() => {
+    const d = document.createElement("div");
+    d.className = className;
+    return d;
+  }, [className]);
+  const marker = useRef<maplibregl.Marker | null>(null);
+  useEffect(() => {
+    if (!map) return;
+    const mk = new maplibregl.Marker({ element: el, anchor, offset, pitchAlignment: "viewport", rotationAlignment: "viewport" }).setLngLat(lngLat).addTo(map);
+    marker.current = mk;
+    return () => {
+      mk.remove();
+      marker.current = null;
+    };
+    // the position is updated below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, el, anchor]);
+  useEffect(() => {
+    marker.current?.setLngLat(lngLat);
+  }, [lngLat[0], lngLat[1]]); // eslint-disable-line react-hooks/exhaustive-deps
+  return createPortal(children, el);
+}
 
 export function PilotView() {
   const [me, setMe] = useState<PilotMe | null>(null);
@@ -31,14 +63,24 @@ export function PilotView() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [flight, setFlight] = useState<Flight | null>(null);
   const [leaving, setLeaving] = useState(false);
+  const [sheet, setSheet] = useState<"settings" | "ai" | null>(null);
+  const [tripOpen, setTripOpen] = useState(false);
+  const [levels, setLevels] = useState<ReadonlyMap<string, TrafficLevel>>(NO_LEVELS);
+  const [map, setMap] = useState<MlMap | null>(null);
+  const [view, setView] = useState({ bearing: 0, pitch: 0, zoom: 9 });
+  /** guidance: the pilot moved the map, so it stops following the aircraft until Re-center (or 10 s without touching it) */
+  const [released, setReleased] = useState(false);
   /** The flight the pilot has finished with (ended, or its result card closed): snapshots that still carry it are ignored. */
   const dismissed = useRef<string | null>(null);
   const flightRef = useRef<Flight | null>(null);
   flightRef.current = flight;
+  const home = useRef<string | null>(null);
   const { disclaimer } = useDisclaimer();
-  const { night, toggle: toggleNight } = useNight();
+  const { night, mode, setMode } = useNight();
   const mapRef = useRef<MlMap | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
+  const colRef = useRef<HTMLDivElement>(null);
+  const probe = useRef<HTMLSpanElement>(null);
+  const refollow = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The page chrome outside the screen (the disclaimer strip) follows the night palette too.
   useEffect(() => {
@@ -65,6 +107,22 @@ export function PilotView() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Corridors colored by the AI-predicted traffic (15 minutes ahead), refreshed once a minute.
+  useEffect(() => {
+    if (!me) return;
+    let stop = false;
+    const pull = async () => {
+      const t = await api.traffic();
+      if (!stop && t.ok) setLevels(corridorLevels(t.data.edges, "in_15_min"));
+    };
+    void pull();
+    const id = setInterval(() => void pull(), 60_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+    };
+  }, [me]);
 
   // The socket ends with 4401 when the session ended or the code was rotated: confirm with `pilot/me`, then leave.
   const recheck = useCallback(async () => {
@@ -98,39 +156,142 @@ export function PilotView() {
   const sites = useMemo(() => destinationSites(net), [net]);
   const names = useMemo(() => indexNetwork(net).names, [net]);
   const coords = useMemo(() => nodeCoords(net), [net]);
+  const edges = useMemo(() => edgeGeometry(net), [net]);
+  const highways = useMemo(() => corridorHighways(net), [net]);
 
   const aircraft: LiveAircraft | null = snap?.aircraft ?? me?.aircraft ?? null;
   const origin = currentSite(sites, aircraft);
+  if (origin && !home.current) home.current = origin.id;
 
   const routes = useMemo<MapRoute[]>(() => {
     if (flight) {
       if (flight.status === "landed") return NO_MAP_ROUTES;
-      return optionLines(flight.option, coords, { selected: true, segments: snap?.route_congestion.length ? snap.route_congestion : undefined });
+      return optionLines(flight.option, coords, { selected: true, segments: snap?.route_congestion.length ? snap.route_congestion : undefined, edges });
     }
     if (!plan) return NO_MAP_ROUTES;
     // Unselected options first so the selected one is drawn on top.
     const opts = [...plan.response.options].sort((a, b) => Number(a.option_id === plan.selectedId) - Number(b.option_id === plan.selectedId));
-    return opts.flatMap((o) => optionLines(o, coords, { selected: o.option_id === plan.selectedId }));
-  }, [flight, plan, coords, snap]);
+    return opts.flatMap((o) => optionLines(o, coords, { selected: o.option_id === plan.selectedId, edges }));
+  }, [flight, plan, coords, edges, snap]);
 
   const mapAircraft = useMemo<LiveAircraft[]>(() => (aircraft ? [aircraft, ...(snap?.nearby ?? [])] : (snap?.nearby ?? [])), [aircraft, snap]);
 
-  /** Fit the aircraft and the drawn routes into the part of the map the panel leaves free. */
-  function recenter() {
+  const guiding = flight !== null && flight.status !== "landed";
+  const guide = useMemo(() => (guiding && flight && aircraft ? buildGuide(flight.option.path, coords, highways, names, aircraft) : null), [guiding, flight, aircraft, coords, highways, names]);
+  const nowMs = snap ? Date.parse(snap.server_time) || Date.now() : Date.now();
+
+  /** The design unit in px: 1/1066 of the screen height in landscape, 1/1040 of its width in portrait (design spec 0). */
+  const unit = useCallback(() => {
+    const w = probe.current?.getBoundingClientRect().width ?? 0;
+    return w > 0 ? w / 100 : 0.4;
+  }, []);
+  // The aircraft puck grows with the map zoom between 14 px (zoom 6 and out) and its design-unit size (about 50u, zoom 12 and in).
+  useEffect(() => {
+    if (!map) return;
+    const size = () => setPuckSize(map, puckDiameter(map.getZoom(), Math.max(24, 50 * unit())) / 2);
+    size();
+    map.on("zoom", size);
+    window.addEventListener("resize", size);
+    return () => {
+      map.off("zoom", size);
+      window.removeEventListener("resize", size);
+    };
+  }, [map, unit]);
+
+  const portrait = () => window.matchMedia("(orientation: portrait)").matches;
+
+  /** Fit the aircraft, the Favorites sites and the drawn routes into the part of the map the cards leave free (spec 7.2). */
+  const recenter = useCallback(() => {
     const m = mapRef.current;
     if (!m) return;
     const pts: [number, number][] = routes.flatMap((r) => r.coordinates);
     if (aircraft) pts.push([aircraft.lon, aircraft.lat]);
+    if (!routes.length) for (const s of favoriteSites(sites, aircraft, home.current, origin?.id ?? null)) pts.push([s.lon, s.lat]);
     if (!pts.length) return;
-    const portrait = window.matchMedia("(orientation: portrait)").matches;
-    const panel = panelRef.current?.getBoundingClientRect();
-    const padding = portrait
-      ? { top: 90, left: 40, right: 40, bottom: (panel ? panel.height : 0) + 70 }
-      : { top: 60, right: 90, bottom: 60, left: (panel ? panel.width : 0) + 60 };
+    const u = unit();
+    const col = colRef.current?.querySelector(".col")?.getBoundingClientRect();
+    const padding = portrait()
+      ? { top: 90 + 130 * u, left: 24, right: 24, bottom: (col ? col.height : 0) + 40 }
+      : { top: 173 * u, bottom: 20, left: 140 * u + 20, right: 657 * u + 14 * u + 20 };
     const b = new maplibregl.LngLatBounds(pts[0]!, pts[0]!);
     for (const p of pts) b.extend(p);
-    m.fitBounds(b, { padding, maxZoom: 11, duration: 600 });
-  }
+    m.fitBounds(b, { padding, maxZoom: 11, duration: 600, pitch: 0, bearing: 0 });
+  }, [routes, aircraft, sites, origin, unit]);
+
+  // Browse and preview: fit when the map is ready and whenever the routes or the sites change.
+  const fitKey = `${map ? 1 : 0}|${guiding ? "g" : flight ? "l" : "b"}|${plan?.request_id ?? ""}|${plan?.selectedId ? 1 : 0}|${sites.length}|${origin?.id ?? ""}`;
+  useEffect(() => {
+    if (!map || guiding || !sites.length) return;
+    recenter();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitKey]);
+
+  /** Guidance padding puts the aircraft right of the maneuver card, low on the screen (spec 7.2). */
+  const guidePadding = useCallback(() => {
+    const m = mapRef.current;
+    const el = m?.getContainer();
+    const W = el?.clientWidth ?? 800;
+    const H = el?.clientHeight ?? 400;
+    const u = unit();
+    if (portrait()) return { top: 0.56 * H, left: 0, right: 0, bottom: 0 };
+    const cardRight = 25 * u + 612 * u + 10;
+    void W;
+    return { top: 0.64 * H, left: cardRight, right: 0, bottom: 0 };
+  }, [unit]);
+
+  // Guidance: the camera follows the aircraft, heading up and pitched.
+  const near = guide ? guide.progress.toNextM < 0.5 * NM_M : false;
+  const lat = aircraft?.lat;
+  const lon = aircraft?.lon;
+  const heading = aircraft?.heading_deg ?? 0;
+  const flightId = flight?.flight_id;
+  useEffect(() => {
+    if (!map || !guiding || released || lat === undefined || lon === undefined) return;
+    map.easeTo({ center: [lon, lat], bearing: heading, pitch: GUIDE_PITCH, zoom: near ? GUIDE_ZOOM + 1 : GUIDE_ZOOM, padding: guidePadding(), duration: 800, easing: (t) => t });
+  }, [map, guiding, released, lat, lon, heading, near, guidePadding]);
+  useEffect(() => {
+    setReleased(false);
+    setTripOpen(false);
+  }, [flightId]);
+  // Back from guidance: north up, flat, fitted.
+  const wasGuiding = useRef(false);
+  useEffect(() => {
+    if (wasGuiding.current && !guiding && map) {
+      map.easeTo({ pitch: 0, bearing: 0, padding: { top: 0, left: 0, right: 0, bottom: 0 }, duration: 0 });
+      recenter();
+    }
+    wasGuiding.current = guiding;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guiding]);
+
+  // Map events: camera state for the compass and 2D/3D, user moves release the follow, a tap closes the trip details.
+  useEffect(() => {
+    if (!map) return;
+    const sync = () => setView({ bearing: map.getBearing(), pitch: map.getPitch(), zoom: map.getZoom() });
+    const touched = (e: { originalEvent?: unknown }) => {
+      if (!e.originalEvent || !flightRef.current || flightRef.current.status === "landed") return;
+      setReleased(true);
+      if (refollow.current) clearTimeout(refollow.current);
+      refollow.current = setTimeout(() => setReleased(false), REFOLLOW_MS);
+    };
+    const tap = () => setTripOpen(false);
+    map.on("move", sync);
+    map.on("dragstart", touched);
+    map.on("rotatestart", touched);
+    map.on("pitchstart", touched);
+    map.on("zoomstart", touched);
+    map.on("click", tap);
+    sync();
+    return () => {
+      map.off("move", sync);
+      map.off("dragstart", touched);
+      map.off("rotatestart", touched);
+      map.off("pitchstart", touched);
+      map.off("zoomstart", touched);
+      map.off("click", tap);
+      if (refollow.current) clearTimeout(refollow.current);
+    };
+  }, [map]);
 
   async function leave() {
     setLeaving(true);
@@ -175,53 +336,81 @@ export function PilotView() {
   }
 
   const needAck = !disclaimer || me.disclaimer_ack_version !== disclaimer.version;
-  const legend = !flight && plan ? plan.response.options.map((o) => ({ id: o.option_id, kind: optionKind(o) })) : [];
-
   const flavor = night ? "dark" : "light";
+  const pitched = view.pitch > 1;
+  const next = guide ? ([guide.progress.next.lon, guide.progress.next.lat] as [number, number]) : null;
+  const showCallout = !!guide && guide.progress.toNextM > 0.2 * NM_M;
 
   return (
     <AppShell immersive>
-      <div className={night ? "pilot night" : "pilot"} data-testid="pilot-screen" data-night={night ? "1" : "0"}>
+      <div className={night ? "pilot night" : "pilot"} data-testid="pilot-screen" data-night={night ? "1" : "0"} data-guiding={guiding ? "1" : "0"}>
         {needAck && <DisclaimerModal side="pilot" onAcknowledge={acknowledge} />}
-        <MapView key={flavor} flavor={flavor} network={net} aircraft={mapAircraft} routes={routes} selectedAircraftId={me.aircraft_id} ariaLabel="Pilot map" onMap={(m) => (mapRef.current = m)} />
-        <div className="pilot-chip" data-testid="pilot-bar">
-          <strong data-testid="pilot-callsign">{me.callsign}</strong>
-          <span className="muted mono" data-testid="pilot-aircraft-id">
-            {me.aircraft_id}
-          </span>
-          <button type="button" className="chip-btn" onClick={() => void leave()} disabled={leaving}>
-            <LogOut size={16} aria-hidden="true" /> Leave aircraft
-          </button>
-        </div>
-        <span className={`status-dot ${DOT_CLASS[connection]}`} role="status" aria-label={CONNECTION_LABEL[connection]} title={CONNECTION_LABEL[connection]} data-testid="connection" data-state={connection}>
-          <i aria-hidden="true" />
-        </span>
-        <button type="button" className="round-map-btn night-toggle" onClick={toggleNight} aria-label={night ? "Switch to day map" : "Switch to night map"} aria-pressed={night} data-testid="night-toggle">
-          {night ? <Sun size={22} aria-hidden="true" /> : <Moon size={22} aria-hidden="true" />}
-        </button>
-        <div className="panel-col" ref={panelRef}>
-          <div className="map-tools">
-            {legend.length > 0 && (
-              <ul className="map-legend" aria-label="Route colours" data-testid="map-legend">
-                {legend.map((l) => (
-                  <li key={l.id}>
-                    <span className="swatch" style={{ background: OPTION_COLOR[l.kind], height: l.kind === "recommended" ? 8 : 5 }} aria-hidden="true" />
-                    {LEGEND_LABEL[l.kind]}
-                  </li>
-                ))}
-              </ul>
-            )}
-            <button type="button" className="round-map-btn fab" onClick={recenter} aria-label="Re-center map" data-testid="recenter">
-              <LocateFixed size={24} aria-hidden="true" />
+        <MapView key={flavor} flavor={flavor} look="pilot" network={net} aircraft={mapAircraft} corridorLevels={levels} routes={routes} selectedAircraftId={me.aircraft_id} ariaLabel="Pilot map" onMap={(m) => { mapRef.current = m; setMap(m); }} />
+        <div className="pilot-ui">
+          <span className="u-probe" ref={probe} aria-hidden="true" />
+
+          {/* Settings, AI and (in guidance) the compass */}
+          <div className="top-right">
+            <button type="button" className="round-btn" onClick={() => setSheet(sheet === "settings" ? null : "settings")} aria-label="Settings" aria-expanded={sheet === "settings"} data-testid="settings-btn">
+              <Settings aria-hidden="true" />
+              {connection !== "live" && <i className={`conn-badge ${connection === "offline" ? "bad" : "warn"}`} aria-hidden="true" />}
             </button>
+            <button type="button" className="round-btn" onClick={() => setSheet(sheet === "ai" ? null : "ai")} aria-label="AI" aria-expanded={sheet === "ai"} data-testid="ai-btn">
+              <Sparkles aria-hidden="true" />
+            </button>
+            {guiding && (
+              <div className="round-btn compass" role="img" aria-label={`Compass, ${cardinalShort(view.bearing)} is up`} data-testid="compass">
+                {cardinalShort(view.bearing)}
+              </div>
+            )}
           </div>
-          <div className="sheet pilot-panel" key={flight ? "flight" : "plan"}>
+
+          {/* Left control pills: not in guidance (the camera follows the aircraft) */}
+          {!guiding && (
+            <>
+              <div className="pill-group pill-a">
+                <button type="button" className="pill-cell" onClick={recenter} aria-label="Re-center map" data-testid="recenter">
+                  <Navigation aria-hidden="true" />
+                </button>
+                <button type="button" className="pill-cell pill-text" onClick={() => map?.easeTo({ pitch: pitched ? 0 : GUIDE_PITCH, duration: 400 })} aria-label={pitched ? "Switch to 2D map" : "Switch to 3D map"} data-testid="pitch-toggle">
+                  {pitched ? "2D" : "3D"}
+                </button>
+              </div>
+              <div className="pill-group pill-b">
+                <button type="button" className="pill-cell" onClick={() => map?.zoomIn({ duration: 250 })} aria-label="Zoom in" disabled={!map || view.zoom >= (map?.getMaxZoom() ?? 22) - 0.01}>
+                  <Plus aria-hidden="true" />
+                </button>
+                <button type="button" className="pill-cell" onClick={() => map?.zoomOut({ duration: 250 })} aria-label="Zoom out" disabled={!map || view.zoom <= (map?.getMinZoom() ?? 0) + 0.01}>
+                  <Minus aria-hidden="true" />
+                </button>
+              </div>
+            </>
+          )}
+
+          {guiding && released && (
+            <button type="button" className="round-btn recenter-fab" onClick={() => setReleased(false)} aria-label="Re-center map" data-testid="recenter">
+              <Navigation aria-hidden="true" />
+            </button>
+          )}
+
+          {guiding && guide?.roadName && (
+            <div className="road-pill" data-testid="road-pill">
+              {guide.roadName}
+            </div>
+          )}
+
+          <div className="col-host" ref={colRef}>
             {flight ? (
               <FlightPanel
+                key={flight.flight_id}
                 flight={flight}
                 kind={me.kind}
                 names={names}
                 congestion={snap?.route_congestion ?? []}
+                guide={guide}
+                nowMs={nowMs}
+                expanded={tripOpen}
+                onExpanded={setTripOpen}
                 onEnded={(f) => {
                   dismissed.current = f.flight_id;
                   setFlight(null);
@@ -236,6 +425,8 @@ export function PilotView() {
               <PlanPanel
                 aircraftId={me.aircraft_id}
                 origin={origin}
+                position={aircraft}
+                homeId={home.current}
                 sites={sites}
                 names={names}
                 plan={plan}
@@ -249,7 +440,27 @@ export function PilotView() {
               />
             )}
           </div>
+
+          {sheet === "settings" && <SettingsSheet mode={mode} onMode={setMode} connection={connection} callsign={me.callsign} aircraftId={me.aircraft_id} leaving={leaving} onLeave={() => void leave()} onClose={() => setSheet(null)} />}
+          {sheet === "ai" && <AiSheet onClose={() => setSheet(null)} />}
         </div>
+
+        {map && guiding && guide && next && (
+          <>
+            {guide.nextHighway && (
+              <MapMarker map={map} lngLat={next} anchor="bottom" offset={[0, -6]} className="mk-shield">
+                <Shield highway={guide.nextHighway} className="mk-shield-svg" />
+              </MapMarker>
+            )}
+            {showCallout && (
+              <MapMarker map={map} lngLat={next} anchor="top-left" offset={[2, 4]} className="mk-callout">
+                <span className="callout" data-testid="callout">
+                  {guide.area}
+                </span>
+              </MapMarker>
+            )}
+          </>
+        )}
       </div>
     </AppShell>
   );
