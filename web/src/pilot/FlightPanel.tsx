@@ -66,7 +66,7 @@ export function ResultCard({ flight, names, onNewRequest }: { flight: Flight; na
           <dl className="kv-list">
             <div className="kv">
               <dt>Route flown</dt>
-              <dd data-testid="result-flown">{flownLabel(r.chosen)}</dd>
+              <dd data-testid="result-flown">{flownLabel(r.chosen, r.alternative?.role)}</dd>
             </div>
             <div className="kv">
               <dt>Predicted arrival</dt>
@@ -197,7 +197,7 @@ export function FlightPanel({ flight, kind, names, congestion, guide, nowMs, exp
               {shift !== null && (
                 <div className="kv">
                   <dt>Live vs predicted</dt>
-                  <dd data-testid="eta-shift">{shift === 0 ? "on the prediction" : shift > 0 ? `${fmtDuration(shift)} later` : `${fmtDuration(-shift)} earlier`}</dd>
+                  <dd data-testid="eta-shift">{Math.round(shift / 60) === 0 ? "on the prediction" : shift > 0 ? `${fmtDuration(shift)} later` : `${fmtDuration(-shift)} earlier`}</dd>
                 </div>
               )}
             </dl>

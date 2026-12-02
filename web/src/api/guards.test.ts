@@ -35,4 +35,21 @@ describe("contract examples vs the web guards", () => {
     expect(p.some((s) => s.includes("aircraft[0].lat: missing"))).toBe(true);
     expect(p.some((s) => s.includes("aircraft[1].status"))).toBe(true);
   });
+
+  it("checks the reroute offer as strictly as the schema", () => {
+    const ok = cases.find((c) => c.message === "pilot-snapshot" && c.name === "flying-with-reroute-offer")!.body as { reroute_offer: Record<string, unknown> };
+    const withOffer = (change: (o: Record<string, unknown>) => void) => {
+      const x = structuredClone(ok);
+      change(x.reroute_offer);
+      return problems.pilotSnapshot(x);
+    };
+    expect(withOffer(() => {})).toEqual([]);
+    expect(withOffer((o) => (o.saving_s = 0)).length).toBeGreaterThan(0);
+    expect(withOffer((o) => (o.extra = 1)).length).toBeGreaterThan(0);
+    expect(withOffer((o) => delete o.reason).length).toBeGreaterThan(0);
+    expect(withOffer((o) => (o.path = ["ev-lal"])).length).toBeGreaterThan(0);
+    const nulled = structuredClone(ok) as { reroute_offer: unknown };
+    nulled.reroute_offer = null;
+    expect(problems.pilotSnapshot(nulled)).toEqual([]);
+  });
 });

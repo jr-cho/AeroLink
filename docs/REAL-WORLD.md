@@ -31,7 +31,7 @@ Florida DOT is listed as a lead participant in the FAA's eVTOL Integration Pilot
 Clearly labeled simulation and replay.
 
 - Persistent on-screen notice: "Prototype, not certified, not for flight, not ATC".
-- Operations wording on the dashboard ("AeroLink Ops"), not "ATC"; no screen offers a clearance, an approval or a reroute.
+- Operations wording on the dashboard ("AeroLink Ops"), not "ATC"; no screen offers a clearance or an approval. Since 2026-12-02 one screen does offer an advisory reroute ("Faster route available", with **Switch** and **Keep my route**); it is worded as a suggestion the pilot accepts or declines, never as an instruction.
 - The AI disclaimer says that the AI predicts traffic and suggests routes, can be wrong or out of date, and that a recommendation is not a clearance; it is acknowledged once per Ops session and once per paired pilot screen.
 - Modeled sites are labeled as modeled, and the project states it is not affiliated with the FAA, FDOT or any airport.
 - OpenStreetMap and adsb.lol (ODbL) credit in the README; code is MIT, data derived from adsb.lol stays under ODbL 1.0. The app footer on every screen also shows "Map: OpenStreetMap · Protomaps" (confirmed in a real-stack screenshot of the Ops login, Ops and pilot screens, 2026-11-30).
@@ -63,7 +63,7 @@ Would need everything in Phase 1, plus:
 - Possibly participation in a state or federal programme such as the eIPP, which keeps airspace authority with the FAA. Whether AeroLink would fit into one is a question for the FAA and FDOT.
 - Airborne hardware status settled: Part 15 operation, 91.21 handling and FCC labelling confirmed by counsel before any unit flies. The cellular alternative has its own question under 47 CFR 22.925 (airborne cellular ban). Whether it covers LTE-M IoT modems is **UNVERIFIED**, which is one reason the design uses a mesh radio.
 - Traffic display framed as situational awareness only. The live ADS-B view was removed from the prototype; if an internet-fed traffic display is ever added, FAA guidance (AC 90-114B para 2.4.3.1) says to use a traffic display to supplement what can be seen out the window, except when authorized to conduct ADS-B In operations described in the appendices, and it would not replace that.
-- En-route advice is not built (en-route reroutes were removed from the prototype). If it is ever added, it would need review against the FAA's view of clearances: accept/decline wording, a visible change in airspace requirement, and a position re-check before a reroute is acted on.
+- En-route advice exists as an advisory reroute offer (since 2026-12-02; en-route reroutes had been removed earlier). It still needs review against the FAA's view of clearances. What is in place: accept/decline wording ("Switch" / "Keep my route", "Advisory only. You decide."), and a position re-check (an offer is cleared when its switch node is behind the aircraft, and checked again when the pilot accepts; an expired offer is refused). **Gap:** the screen does **not** show a change in airspace requirement when the offered route enters different airspace (for example Class D coordination on a leg); that is not built and would need to be before any real use.
 - Field evidence from Phase 1 feeding the safety case.
 
 ### Phase 3: Scaled operations

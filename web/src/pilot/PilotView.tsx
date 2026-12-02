@@ -5,7 +5,7 @@ import * as maplibregl from "maplibre-gl";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client.ts";
-import type { Flight, LiveAircraft, NetworkCollection, PilotMe, PilotSnapshot, TrafficLevel } from "../api/types.ts";
+import type { Flight, LiveAircraft, NetworkCollection, PilotMe, PilotSnapshot, TrafficEdge } from "../api/types.ts";
 import { DisclaimerModal } from "../disclaimer/DisclaimerModal.tsx";
 import { useDisclaimer } from "../disclaimer/DisclaimerProvider.tsx";
 import { AppShell } from "../layout/AppShell.tsx";
@@ -14,17 +14,19 @@ import { corridorLevels, indexNetwork } from "../map/network.ts";
 import { navigate } from "../router.tsx";
 import { FlightPanel } from "./FlightPanel.tsx";
 import { buildGuide, cardinalShort, corridorHighways } from "./guidance.ts";
-import { currentSite, destinationSites, edgeGeometry, favoriteSites, nodeCoords, optionLines } from "./helpers.ts";
+import { currentSite, destinationSites, edgeGeometry, favoriteSites, HORIZON_FIELD, inFlightHorizon, loadHorizon, nodeCoords, optionLines, pathLine, saveHorizon, type Horizon } from "./helpers.ts";
 import { puckDiameter } from "./puckSize.ts";
 import { useNight } from "./night.ts";
 import { PlanPanel, type Plan } from "./PlanPanel.tsx";
+import { RerouteOffer } from "./RerouteOffer.tsx";
 import { Shield } from "./Shield.tsx";
 import { AiSheet, SettingsSheet } from "./Sheets.tsx";
 import { usePilotSocket } from "./usePilotSocket.ts";
 import "./pilot.css";
 
 const NO_MAP_ROUTES: MapRoute[] = [];
-const NO_LEVELS: ReadonlyMap<string, TrafficLevel> = new Map();
+const NO_EDGES: TrafficEdge[] = [];
+const HORIZON_REFRESH_MS = 60_000;
 const GUIDE_PITCH = 55;
 const GUIDE_ZOOM = 11.5;
 const NM_M = 1852;
@@ -65,13 +67,25 @@ export function PilotView() {
   const [leaving, setLeaving] = useState(false);
   const [sheet, setSheet] = useState<"settings" | "ai" | null>(null);
   const [tripOpen, setTripOpen] = useState(false);
-  const [levels, setLevels] = useState<ReadonlyMap<string, TrafficLevel>>(NO_LEVELS);
+  const [trafficEdges, setTrafficEdges] = useState<TrafficEdge[]>(NO_EDGES);
+  /** How far ahead traffic is predicted (before a flight: the pilot's choice; remembered on this screen). */
+  const [horizon, setHorizonState] = useState<Horizon>(loadHorizon);
+  /** While flying the AI picks the horizon from the time left, recomputed at most once a minute. */
+  const [flightHorizon, setFlightHorizon] = useState<Horizon>(15);
+  const horizonCalc = useRef<{ flightId: string; at: number } | null>(null);
+  const setHorizon = useCallback((h: Horizon) => {
+    setHorizonState(h);
+    saveHorizon(h);
+  }, []);
   const [map, setMap] = useState<MlMap | null>(null);
   const [view, setView] = useState({ bearing: 0, pitch: 0, zoom: 9 });
   /** guidance: the pilot moved the map, so it stops following the aircraft until Re-center (or 10 s without touching it) */
   const [released, setReleased] = useState(false);
   /** The flight the pilot has finished with (ended, or its result card closed): snapshots that still carry it are ignored. */
   const dismissed = useRef<string | null>(null);
+  /** Reroute offers the pilot has already answered on this screen (offer ids): the popup never comes back for them. */
+  const [answered, setAnswered] = useState<readonly string[]>([]);
+  const [rerouteNotice, setRerouteNotice] = useState<string | null>(null);
   const flightRef = useRef<Flight | null>(null);
   flightRef.current = flight;
   const home = useRef<string | null>(null);
@@ -108,13 +122,13 @@ export function PilotView() {
     void load();
   }, [load]);
 
-  // Corridors colored by the AI-predicted traffic (15 minutes ahead), refreshed once a minute.
+  // The predicted traffic per corridor (now, 15 and 30 min ahead), refreshed once a minute.
   useEffect(() => {
     if (!me) return;
     let stop = false;
     const pull = async () => {
       const t = await api.traffic();
-      if (!stop && t.ok) setLevels(corridorLevels(t.data.edges, "in_15_min"));
+      if (!stop && t.ok) setTrafficEdges(t.data.edges);
     };
     void pull();
     const id = setInterval(() => void pull(), 60_000);
@@ -177,8 +191,55 @@ export function PilotView() {
   const mapAircraft = useMemo<LiveAircraft[]>(() => (aircraft ? [aircraft, ...(snap?.nearby ?? [])] : (snap?.nearby ?? [])), [aircraft, snap]);
 
   const guiding = flight !== null && flight.status !== "landed";
+
+  // While flying: the horizon nearest the time left to the destination (live ETA, else the predicted one), at most once a minute.
+  useEffect(() => {
+    if (!guiding || !flight) {
+      horizonCalc.current = null;
+      return;
+    }
+    const last = horizonCalc.current;
+    const now = Date.now();
+    if (last && last.flightId === flight.flight_id && now - last.at < HORIZON_REFRESH_MS) return;
+    horizonCalc.current = { flightId: flight.flight_id, at: now };
+    const arrival = Date.parse(flight.live_eta ?? flight.predicted_eta);
+    const left = (arrival - (snap ? Date.parse(snap.server_time) || now : now)) / 60_000;
+    setFlightHorizon(Number.isFinite(left) ? inFlightHorizon(left) : 15);
+  }, [guiding, flight, snap]);
+
+  const levels = useMemo(() => corridorLevels(trafficEdges, HORIZON_FIELD[guiding ? flightHorizon : horizon]), [trafficEdges, guiding, flightHorizon, horizon]);
   const guide = useMemo(() => (guiding && flight && aircraft ? buildGuide(flight.option.path, coords, highways, names, aircraft) : null), [guiding, flight, aircraft, coords, highways, names]);
   const nowMs = snap ? Date.parse(snap.server_time) || Date.now() : Date.now();
+
+  // The faster-route popup: only for the flight on screen, only while it flies, and once per offer.
+  const snapOffer = snap?.reroute_offer ?? null;
+  const offer = snapOffer && flight?.status === "flying" && snapOffer.flight_id === flight.flight_id && !answered.includes(snapOffer.offer_id) ? snapOffer : null;
+  const offerId = offer?.offer_id;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const offerLine = useMemo(() => (offer ? pathLine(offer.path.slice(Math.max(0, offer.path.indexOf(offer.switch_node))), coords, edges) : null), [offerId, coords, edges]);
+  const answer = useCallback((id: string) => setAnswered((a) => (a.includes(id) ? a : [...a, id])), []);
+  useEffect(() => {
+    if (!rerouteNotice) return;
+    const t = setTimeout(() => setRerouteNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [rerouteNotice]);
+  // The offered route from the switch node onward (the part before it is the route already being flown), dashed, while the popup is open.
+  useEffect(() => {
+    if (!map || !offerLine || offerLine.length < 2) return;
+    const data = { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: offerLine } } as const;
+    map.addSource("reroute-offer", { type: "geojson", data });
+    map.addLayer({ id: "reroute-offer-casing", type: "line", source: "reroute-offer", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": night ? "#1e1f20" : "#ffffff", "line-width": 11, "line-opacity": 0.9 } });
+    map.addLayer({ id: "reroute-offer-line", type: "line", source: "reroute-offer", layout: { "line-cap": "butt", "line-join": "round" }, paint: { "line-color": night ? "#ffb020" : "#e8710a", "line-width": 6, "line-dasharray": [1.6, 1.4] } });
+    return () => {
+      try {
+        if (map.getLayer("reroute-offer-line")) map.removeLayer("reroute-offer-line");
+        if (map.getLayer("reroute-offer-casing")) map.removeLayer("reroute-offer-casing");
+        if (map.getSource("reroute-offer")) map.removeSource("reroute-offer");
+      } catch {
+        // the map was removed first
+      }
+    };
+  }, [map, offerLine, night]);
 
   /** The design unit in px: 1/1066 of the screen height in landscape, 1/1040 of its width in portrait (design spec 0). */
   const unit = useCallback(() => {
@@ -430,6 +491,8 @@ export function PilotView() {
                 sites={sites}
                 names={names}
                 plan={plan}
+                horizon={horizon}
+                onOpenAi={() => setSheet("ai")}
                 onPlan={setPlan}
                 onSelect={(id) => setPlan((p) => (p ? { ...p, selectedId: id } : p))}
                 onFlight={(f) => {
@@ -441,8 +504,29 @@ export function PilotView() {
             )}
           </div>
 
+          {offer && (
+            <RerouteOffer
+              key={offer.offer_id}
+              offer={offer}
+              onSwitched={(f) => {
+                answer(offer.offer_id);
+                setFlight(f);
+              }}
+              onClosed={(why) => {
+                answer(offer.offer_id);
+                if (why === "expired") setRerouteNotice("That route is no longer available.");
+              }}
+              onSessionLost={sessionLost}
+            />
+          )}
+          {rerouteNotice && (
+            <div className="reroute-notice" role="status" data-testid="reroute-notice">
+              {rerouteNotice}
+            </div>
+          )}
+
           {sheet === "settings" && <SettingsSheet mode={mode} onMode={setMode} connection={connection} callsign={me.callsign} aircraftId={me.aircraft_id} leaving={leaving} onLeave={() => void leave()} onClose={() => setSheet(null)} />}
-          {sheet === "ai" && <AiSheet onClose={() => setSheet(null)} />}
+          {sheet === "ai" && <AiSheet horizon={horizon} onHorizon={setHorizon} flying={guiding} onClose={() => setSheet(null)} />}
         </div>
 
         {map && guiding && guide && next && (

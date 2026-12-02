@@ -210,6 +210,7 @@ async def post_routes(request: Request, p: Principal = Depends(require_ops_or_pi
         destination=body.destination_node,
         now=datetime.now(UTC),
         planned=rt.plans(),
+        traffic_horizon_s=body.traffic_horizon_min * 60 if body.traffic_horizon_min is not None else None,
     )
     data = dump(resp)
     try:

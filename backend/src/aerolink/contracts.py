@@ -152,9 +152,10 @@ class ChosenResult(Strict):
 
 class AlternativeResult(Strict):
     """The same flight simulated on another option. ``role`` says which: the shortest path (the chosen one was the
-    recommended), the recommended option (the chosen one was the shortest), or the best other (it was both)."""
+    recommended), the recommended option (the chosen one was the shortest), the best other (it was both), or the route
+    the pilot was flying before accepting an in-flight reroute (``original``)."""
 
-    role: Literal["shortest", "recommended", "next_best"]
+    role: Literal["shortest", "recommended", "next_best", "original"]
     is_recommended: bool
     is_shortest: bool
     travel_time_s: NonNeg
@@ -184,6 +185,7 @@ class RouteRequest(Message):
     aircraft_id: AircraftId
     timestamp: Timestamp
     destination_node: NodeId
+    traffic_horizon_min: Literal[0, 15, 30] | None = None  # how far ahead traffic is read; None = the whole forecast
 
 
 class RouteResponse(Message):
@@ -258,6 +260,30 @@ class LiveSnapshot(Strict):
     flight_results: list[Flight]
 
 
+class RerouteOffer(Strict):
+    """In flight: a faster way to the same destination, found from the corridor speeds flown right now. The new route
+    leaves the current one at ``switch_node`` (still ahead of the aircraft); ``path`` is the whole new route, origin to
+    destination. Advisory: the pilot accepts or declines (``reroute-decision``)."""
+
+    offer_id: UUID
+    flight_id: UUID
+    switch_node: NodeId
+    path: Annotated[list[NodeId], Field(min_length=2)]
+    waypoints: Annotated[list[Waypoint], Field(min_length=2)]
+    current_remaining_s: NonNeg  # predicted time to the destination on the current route, from now
+    offered_remaining_s: NonNeg  # the same on the offered route
+    saving_s: Annotated[float, Field(gt=0)]  # current_remaining_s - offered_remaining_s
+    reason: Annotated[str, Field(min_length=1, max_length=200)]  # what makes the current route slow
+    explanation: Annotated[str, Field(min_length=1, max_length=400)]  # the offer in one or two plain sentences
+
+
+class RerouteDecision(Message):
+    """The pilot's answer to a ``RerouteOffer`` (``POST /api/flights/{flight_id}/reroute``)."""
+
+    offer_id: UUID
+    decision: Literal["accept", "decline"]
+
+
 class PilotSnapshot(Strict):
     schema_version: SchemaVersion
     server_time: Timestamp
@@ -265,6 +291,7 @@ class PilotSnapshot(Strict):
     flight: Flight | None
     nearby: Annotated[list[LiveAircraft], Field(max_length=50)]
     route_congestion: list[SegmentCongestion]
+    reroute_offer: RerouteOffer | None
 
 
 # Schema name (contracts/schemas/<name>.schema.json) -> model
@@ -277,4 +304,5 @@ MODELS: dict[str, type[BaseModel]] = {
     "flight": Flight,
     "live-snapshot": LiveSnapshot,
     "pilot-snapshot": PilotSnapshot,
+    "reroute-decision": RerouteDecision,
 }

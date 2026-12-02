@@ -66,7 +66,7 @@ On the demo scenario B0 and AI both have a door-to-door mean of 2,489.5 s and a 
 |---|---|---|
 | **Landing page** `/` | everyone | choose **Pilot** (scan a QR) or **Ops** (log in) |
 | **AeroLink Ops** `/ops` (login as `Judge`) | judges, operations staff | the Aircraft page (every demo aircraft's QR code: show full screen, print, rotate) and a Simulation panel (scenario, **Restart**) |
-| **Pilot** `/pilot` (paired by QR, from a phone) | a pilot | "Where to?", route options with the shortest path and the **Recommended** route side by side, the cost comparison and the explanation, **Use this route**, the live flight, and the result card after landing |
+| **Pilot** `/pilot` (paired by QR, from a phone) | a pilot | "Where to?", route options with the shortest path and the **Recommended** route side by side, the cost comparison and the explanation, a traffic prediction horizon (Now / 15 min / 30 min), **Use this route**, the live flight with a "Faster route available" popup (**Switch** / **Keep my route**) when a quicker path opens up, and the result card after landing |
 
 ---
 
@@ -84,6 +84,14 @@ Preparation (not timed): `scripts/demo.sh` starts the stack, restarts the scenar
 6. **Sign-out (0:30).** On `/ops` choose **Rotate code**: the phone is sent back to the landing page.
 
 Total: about 6.5 minutes with the flight at the default speed.
+
+**Optional segment: the in-flight reroute (about 2 minutes, after step 5, or instead of steps 3 to 5).** It uses `demo-04` at `ev-suntrax`. Prepare it: wait about 2 minutes (wall time) after a restart, so the slow I-4 corridor has been observed. `scripts/demo.sh` prints these lines too.
+
+1. **Pair demo-04 (0:20).** On `/ops` show `demo-04`'s QR and scan it (the phone becomes its pilot dashboard).
+2. **Choose the shortest path (0:20).** Pick `ev-water-st` as the destination (not `ev-orl`: that trip does not fit one charge). Choose **Shortest path**. The AI then recommends the Bartow detour itself; choosing Shortest is the pilot overriding it. (If the AI recommends the shortest route in your run, just take the Recommended option.) Optionally show the horizon picker on the AI sheet. Tap **Go**.
+3. **The offer (about 5 s after takeoff).** The popup "Faster route available" appears with the route via Bartow, about 8 min faster, drawn dashed on the map, with "Advisory only. You decide." Say that AeroLink noticed from the speeds aircraft are flying right now on the I-4 corridor that the pilot's current route is slowing.
+4. **Switch (0:20).** Tap **Switch** before the aircraft reaches Lakeland (about 30 s of wall time at the default speed). The simulated flight leaves its path at the offered node.
+5. **The result (0:30).** After landing the result card says how much switching saved (simulated) against the route the pilot was on before. Measured on 2026-12-02 (real simulator, `SIM_SPEED` 18, seed 61): the offer came 3.5 s after selection and saved 643 s, with 31.5 s of wall time from the offer to `wp-lakeland`; the chosen route took 2,148 s against 2,913 s for the original route (765 s saved, simulated).
 
 The full run is automated as `scripts/demo.sh --check`.
 
@@ -113,6 +121,12 @@ No. AeroLink routes only low-altitude AAM flights. Commercial and military airsp
 
 **Why not just shortest path?**
 Shortest path ignores traffic that is about to build. That is the B0 baseline in the evaluation. On the demo scenario B0 and AI are equal: 2,489.5 s mean door-to-door for both (`eval.md`). The AI does not help on any scenario here: it agrees with shortest path on all nine, the demo included (`eval.md`: better 0, equal 9, worse 0). On the other eight the alternatives are 236 s to 1,391 s longer than the shortest route (`eval.md`), so agreeing is correct there. Its measured value is better ETA predictions: in-flight mean ETA error 62.4 s against 119.8 s for `cv` (`aerolink-gbm.json`).
+
+**Why didn't the AI just recommend the detour?**
+It does, once the slow corridor has been observed: the route engine now reads the speeds aircraft are flying right now. The demo shows the pilot overriding that advice (choosing Shortest path) and AeroLink offering the detour again in flight, which the pilot is free to accept or decline. The evaluation's "0 of N trips" figures were measured before this and have not been re-run.
+
+**Does AeroLink reroute the aircraft?**
+No. It offers a faster route when one saves at least 2 minutes and 10% of the time left, and the pilot taps Switch or Keep my route. Nothing changes without the pilot's answer, and nothing it shows is a clearance.
 
 **Is the demo rigged?**
 The demo scenario adds a **synthetic slowdown, labeled as such**, on one corridor, which the route engine is not told about. We say so on screen and in the results, and we do not claim a route win: the AI agrees with shortest path everywhere, the demo included.

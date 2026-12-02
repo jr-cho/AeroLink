@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { failureText } from "./errors.ts";
 import { agreeingOption, makeOption, OPT_AI, PATH_AI, twoOptions } from "../../tests/pilot-mock.ts";
-import { currentSite, destinationSites, etaShift, flownLabel, nodeCoords, normalizeCode, optionKind, optionLines, resultSentences, uuid, worstLevel } from "./helpers.ts";
-import { resolveNight } from "./night.ts";
+import { corridorLevels } from "../map/network.ts";
+import { currentSite, DEFAULT_HORIZON, destinationSites, etaShift, flownLabel, HORIZON_FIELD, inFlightHorizon, loadHorizon, nodeCoords, normalizeCode, optionKind, optionLines, resultSentences, saveHorizon, uuid, worstLevel } from "./helpers.ts";
+import { isNightAt, resolveNight, sunElevationDeg } from "./night.ts";
 import { checkAircraftUrl } from "./scan.ts";
 import { parsePilotMessage } from "./usePilotSocket.ts";
 import { NETWORK } from "../../tests/mock/backend.ts";
@@ -93,6 +94,16 @@ describe("result wording", () => {
     const s = resultSentences({ chosen: { ...chosen, is_shortest: true }, alternative: alt("next_best"), difference_s: 120, alternative_reason: null })!;
     expect(`${s.alternative} ${s.difference}`).not.toMatch(/AI/);
   });
+  it("a switched flight compares against the original route, in whole minutes", () => {
+    const orig = (t: number) => ({ role: "original" as const, is_recommended: false, is_shortest: false, travel_time_s: t, simulated: true as const });
+    const saved = resultSentences({ chosen: { ...chosen, travel_time_s: 1500 }, alternative: orig(2460), difference_s: 960, alternative_reason: null })!;
+    expect(saved.alternative).toBe("On your original route this flight would have taken 41 min (simulated).");
+    expect(saved.difference).toBe("Switching saved about 16 min (simulated comparison).");
+    expect(resultSentences({ chosen, alternative: orig(1260), difference_s: -240, alternative_reason: null })!.difference).toBe("Switching cost about 4 min (simulated comparison).");
+    expect(resultSentences({ chosen, alternative: orig(1500), difference_s: 0, alternative_reason: null })!.difference).toBe("Switching made no difference (simulated comparison).");
+    expect(resultSentences({ chosen, alternative: orig(1520), difference_s: 20, alternative_reason: null })!.difference).toBe("Switching made no difference (simulated comparison).");
+    expect(flownLabel(chosen, "original")).toBe("Rerouted in flight");
+  });
   it("returns null without an alternative", () => {
     expect(resultSentences({ chosen, alternative: null, alternative_reason: "no other option was offered", difference_s: null })).toBeNull();
   });
@@ -127,13 +138,61 @@ describe("socket messages and errors", () => {
 });
 
 describe("night mode", () => {
-  it("the stored choice wins over the system preference", () => {
+  it("a chosen Day or Night wins over the clock", () => {
     expect(resolveNight("1", false)).toBe(true);
     expect(resolveNight("0", true)).toBe(false);
   });
-  it("with nothing stored the system preference decides", () => {
+  it("Auto (nothing stored) follows the sun", () => {
     expect(resolveNight(null, true)).toBe(true);
     expect(resolveNight(null, false)).toBe(false);
     expect(resolveNight("junk", true)).toBe(true);
+  });
+  it("over Central Florida it is night from sunset to sunrise", () => {
+    const at = (iso: string) => isNightAt(Date.parse(iso));
+    // 2 Dec 2026, Orlando: sunrise about 07:05, sunset about 17:30 local (EST, UTC-5)
+    expect(at("2026-12-02T12:00:00-05:00")).toBe(false); // noon
+    expect(at("2026-12-02T17:00:00-05:00")).toBe(false); // before sunset
+    expect(at("2026-12-02T18:00:00-05:00")).toBe(true); // after sunset
+    expect(at("2026-12-02T23:30:00-05:00")).toBe(true); // late evening
+    expect(at("2026-12-03T06:30:00-05:00")).toBe(true); // before sunrise
+    expect(at("2026-12-03T07:45:00-05:00")).toBe(false); // after sunrise
+    // 21 Jun 2026: sunset about 20:25 local (EDT, UTC-4)
+    expect(at("2026-06-21T20:00:00-04:00")).toBe(false);
+    expect(at("2026-06-21T21:00:00-04:00")).toBe(true);
+  });
+  it("the sun is high at local noon and below the horizon at midnight", () => {
+    expect(sunElevationDeg(Date.parse("2026-06-21T13:30:00-04:00"))).toBeGreaterThan(80);
+    expect(sunElevationDeg(Date.parse("2026-12-02T00:00:00-05:00"))).toBeLessThan(-30);
+  });
+});
+
+describe("traffic prediction horizon", () => {
+  const edges = [{ edge: "ev-a->wp-b", now: "low", in_15_min: "moderate", in_30_min: "heavy" }] as const;
+  it("maps each horizon to its traffic field and map colors", () => {
+    expect(HORIZON_FIELD).toEqual({ 0: "now", 15: "in_15_min", 30: "in_30_min" });
+    const level = (h: 0 | 15 | 30) => [...corridorLevels([...edges], HORIZON_FIELD[h]).values()][0];
+    expect([level(0), level(15), level(30)]).toEqual(["low", "moderate", "heavy"]);
+  });
+  it("while flying the horizon nearest the time left is used (7.5 and 22.5 min are the boundaries)", () => {
+    expect([0, 7.4, 7.5, 15, 22.4, 22.5, 60].map(inFlightHorizon)).toEqual([0, 0, 15, 15, 15, 30, 30]);
+  });
+  it("is remembered, defaults to 15 min, and works when storage throws", () => {
+    localStorage.clear();
+    expect(loadHorizon()).toBe(DEFAULT_HORIZON);
+    expect(DEFAULT_HORIZON).toBe(15);
+    saveHorizon(30);
+    expect(loadHorizon()).toBe(30);
+    localStorage.setItem("aerolink.pilot.horizon", "20");
+    expect(loadHorizon()).toBe(15);
+    const get = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    expect(loadHorizon()).toBe(15);
+    expect(() => saveHorizon(0)).not.toThrow();
+    get.mockRestore();
+    set.mockRestore();
   });
 });

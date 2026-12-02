@@ -6,7 +6,7 @@
  * `problems(x)` functions return a list of human-readable problems (empty = valid). The app itself only uses the
  * light `looksLike*` checks on incoming messages, so a harmless backend addition never blanks a screen.
  */
-import type { EvalBody, Flight, LiveSnapshot, PilotSnapshot, RouteRequest, RouteResponse, RouteSelection, Telemetry, Traffic } from "./types.ts";
+import type { EvalBody, Flight, LiveSnapshot, PilotSnapshot, RerouteDecision, RouteRequest, RouteResponse, RouteSelection, Telemetry, Traffic } from "./types.ts";
 
 type Check = (x: unknown, path: string) => string[];
 
@@ -119,7 +119,7 @@ const flightSummary = obj({
 });
 const flightResult = obj({
   chosen: obj({ is_recommended: bool, is_shortest: bool, predicted_arrival: timestamp, actual_arrival: timestamp, travel_time_s: num(0) }),
-  alternative: nullable(obj({ role: lit("shortest", "recommended", "next_best"), is_recommended: bool, is_shortest: bool, travel_time_s: num(0), simulated: lit(true) })),
+  alternative: nullable(obj({ role: lit("shortest", "recommended", "next_best", "original"), is_recommended: bool, is_shortest: bool, travel_time_s: num(0), simulated: lit(true) })),
   alternative_reason: nullable(str(undefined, 0, 200)),
   difference_s: nullable(num()),
 });
@@ -149,6 +149,19 @@ const liveSnapshot = obj({
   traffic,
   flight_results: arr(flight),
 });
+const rerouteOffer = obj({
+  offer_id: uuid,
+  flight_id: uuid,
+  switch_node: nodeId,
+  path: arr(nodeId, 2),
+  waypoints: arr(waypoint, 2),
+  current_remaining_s: num(0),
+  offered_remaining_s: num(0),
+  saving_s: (x, p) => (typeof x === "number" && Number.isFinite(x) && x <= 0 ? [`${p}: ${x} must be greater than 0`] : num(0)(x, p)),
+  reason: str(undefined, 1, 200),
+  explanation: str(undefined, 1, 400),
+});
+const rerouteDecision = obj({ schema_version: schemaVersion, message_id: uuid, offer_id: uuid, decision: lit("accept", "decline") });
 const pilotSnapshot = obj({
   schema_version: schemaVersion,
   server_time: timestamp,
@@ -156,8 +169,9 @@ const pilotSnapshot = obj({
   flight: nullable(flight),
   nearby: arr(liveAircraft, 0, 50),
   route_congestion: arr(segment),
+  reroute_offer: nullable(rerouteOffer),
 });
-const routeRequest = obj({ schema_version: schemaVersion, message_id: uuid, request_id: uuid, aircraft_id: aircraftId, timestamp, destination_node: nodeId });
+const routeRequest = obj({ schema_version: schemaVersion, message_id: uuid, request_id: uuid, aircraft_id: aircraftId, timestamp, destination_node: nodeId }, { traffic_horizon_min: nullable(lit(0, 15, 30)) });
 const routeSelection = obj({ schema_version: schemaVersion, message_id: uuid, request_id: uuid, aircraft_id: aircraftId, option_id: uuid, timestamp });
 const routeResponseBase = obj({
   schema_version: schemaVersion,
@@ -194,6 +208,7 @@ const telemetry: Check = (x, p) => (Array.isArray(x) ? arr(telemetryRecord, 1, 1
 export const problems = {
   liveSnapshot: (x: unknown) => liveSnapshot(x, "live-snapshot"),
   pilotSnapshot: (x: unknown) => pilotSnapshot(x, "pilot-snapshot"),
+  rerouteDecision: (x: unknown) => rerouteDecision(x, "reroute-decision"),
   flight: (x: unknown) => flight(x, "flight"),
   traffic: (x: unknown) => traffic(x, "traffic"),
   routeRequest: (x: unknown) => routeRequest(x, "route-request"),
@@ -236,6 +251,7 @@ export const GUARDS_BY_MESSAGE: Record<string, (x: unknown) => string[]> = {
   "route-request": problems.routeRequest,
   "route-response": problems.routeResponse,
   "route-selection": problems.routeSelection,
+  "reroute-decision": problems.rerouteDecision,
   telemetry: problems.telemetry,
 };
 
@@ -246,6 +262,7 @@ export const isTraffic = (x: unknown): x is Traffic => problems.traffic(x).lengt
 export const isRouteRequest = (x: unknown): x is RouteRequest => problems.routeRequest(x).length === 0;
 export const isRouteResponse = (x: unknown): x is RouteResponse => problems.routeResponse(x).length === 0;
 export const isRouteSelection = (x: unknown): x is RouteSelection => problems.routeSelection(x).length === 0;
+export const isRerouteDecision = (x: unknown): x is RerouteDecision => problems.rerouteDecision(x).length === 0;
 export const isTelemetry = (x: unknown): x is Telemetry | Telemetry[] => problems.telemetry(x).length === 0;
 
 /** Light checks for the live socket: just enough to trust the fields the UI reads. */

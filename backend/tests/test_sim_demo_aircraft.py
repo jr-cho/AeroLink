@@ -11,7 +11,11 @@ from aerolink.network import Network
 from aerolink.sim.runner import SimulationResult, build_world, run_simulation
 from aerolink.sim.scenarios import SCENARIO_DIR, Scenario, load_scenario, scenario_from_dict
 
-DEMO_IDS = ["demo-01", "demo-02", "demo-03"]
+DEMO_IDS = ["demo-01", "demo-02", "demo-03", "demo-04"]
+DECLARED = {
+    "demo_congestion": {"ev-orl": 2, "ev-lal": 1, "ev-suntrax": 1},  # demo-04 at SunTrax: the in-flight reroute demo
+    "nominal_day": {"ev-orl": 2, "ev-lal": 1},
+}
 
 
 def _is_demo(aircraft_id: str) -> bool:
@@ -30,7 +34,7 @@ def _scripted(result: SimulationResult) -> dict:
 @pytest.mark.parametrize("name", ["demo_congestion", "nominal_day"])
 def test_committed_scenarios_declare_the_demo_aircraft(name: str):
     sc = load_scenario(SCENARIO_DIR / f"{name}.yaml")
-    assert sc.demo_aircraft == {"ev-orl": 2, "ev-lal": 1}
+    assert sc.demo_aircraft == DECLARED[name]
 
 
 @pytest.mark.parametrize("name", ["demo_congestion", "nominal_day"])
@@ -50,7 +54,7 @@ def test_demo_aircraft_stay_parked_at_their_pad_and_report_it(fl_network: Networ
     world = build_world(fl_network, sc, sc.seed)
     assert sorted(a for a in world.aircraft if _is_demo(a)) == DEMO_IDS
     homes = {a: world.aircraft[a].home_node for a in DEMO_IDS}
-    assert homes == {"demo-01": "ev-lal", "demo-02": "ev-orl", "demo-03": "ev-orl"}
+    assert homes == {"demo-01": "ev-lal", "demo-02": "ev-orl", "demo-03": "ev-orl", "demo-04": "ev-suntrax"}
     assert all(world.aircraft[a].demo and world.aircraft[a].status == "parked" for a in DEMO_IDS)
     for aid in DEMO_IDS:
         records = [r for r in result.telemetry if r["aircraft_id"] == aid]

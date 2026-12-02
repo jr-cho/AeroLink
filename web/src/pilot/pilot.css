@@ -309,6 +309,11 @@ body.pilot-night .app.immersive .attribution { color: #95a0ad; }
 .segmented { display: flex; height: max(36px, calc(110 * var(--u))); padding: calc(6 * var(--u)); border-radius: 999px; background: var(--sub); gap: calc(6 * var(--u)); }
 .segmented button { flex: 1; border: 0; border-radius: 999px; background: none; font-size: var(--s46); font-weight: 500; color: var(--tx); min-height: 36px; }
 .segmented button.on { background: var(--thumb); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); }
+.horizon-seg { height: auto; min-height: 56px; }
+.horizon-seg button { min-height: 48px; }
+.horizon-help { margin-top: calc(12 * var(--u)) !important; }
+.horizon-line { align-self: flex-start; display: inline-flex; align-items: center; min-height: 48px; padding: 0 max(14px, calc(40 * var(--u))); border: 0; border-radius: 999px; background: var(--card); color: var(--tx2); font-size: var(--s44); box-shadow: var(--shadow); }
+.horizon-line:hover { color: var(--tx); }
 .status-dot { display: inline-flex; align-items: center; gap: calc(16 * var(--u)); font-size: var(--s46); color: var(--tx3); }
 .status-dot i { width: max(10px, calc(28 * var(--u))); height: max(10px, calc(28 * var(--u))); border-radius: 50%; background: var(--ok); }
 .status-dot.warn i { background: var(--warn); }
@@ -338,3 +343,37 @@ body.pilot-night .app.immersive .attribution { color: #95a0ad; }
 .pilot .modal .btn:disabled { opacity: 0.5; }
 
 @media (prefers-reduced-motion: reduce) { .col, .sheet-card { animation: none; } .maneuver { transition: none; } }
+
+/* In-flight "faster route" popup (advisory). Landscape: in the right column, clear of Settings/AI above and Re-center below.
+   Portrait: between the Settings/AI row and the trip bar. Never over the maneuver card or the trip bar. */
+.reroute-offer, .reroute-notice { position: absolute; z-index: 7; right: var(--mr); top: calc(var(--col-top) + 8px); width: max(230px, var(--col-w)); }
+.reroute-offer { max-height: calc(100% - var(--col-top) - var(--mb) - 8px - max(44px, calc(125 * var(--u))) - 12px); /* leaves the Re-center button at the bottom right free */ display: flex; flex-direction: column; background: var(--card); color: var(--tx); border-radius: calc(40 * var(--u)); box-shadow: var(--shadow); border: max(2px, calc(5 * var(--u))) solid var(--blue); padding: max(12px, calc(28 * var(--u))); gap: max(8px, calc(18 * var(--u))); animation: pilot-in 0.25s ease-out; }
+.ro-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: max(6px, calc(16 * var(--u))); }
+.reroute-offer h2 { font-size: var(--s50); font-weight: 700; display: flex; align-items: center; gap: 10px; line-height: 1.15; }
+.reroute-offer h2 svg { flex: none; width: 1.1em; height: 1.1em; color: var(--acc); }
+.reroute-offer p { margin: 0; }
+.ro-explain { font-size: var(--s46); font-weight: 600; line-height: 1.25; }
+.ro-reason { font-size: var(--s40); line-height: 1.3; }
+.ro-advisory { flex: none; font-size: 14px; text-align: center; }
+.ro-actions { flex: none; display: flex; flex-direction: column; gap: max(8px, calc(16 * var(--u))); }
+.ro-btn { width: 100%; min-height: 48px; padding: 6px 12px; border: 0; border-radius: calc(30 * var(--u)); font-size: max(16px, var(--s44)); font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.ro-btn:disabled { opacity: 0.55; cursor: default; }
+.ro-switch { background: var(--blue); color: #fff; }
+.ro-switch:active:not(:disabled) { background: var(--blue-press); }
+.ro-switch svg { width: 1.1em; height: 1.1em; }
+.ro-keep { background: var(--btn-sec); color: var(--tx); }
+.reroute-notice { z-index: 7; background: var(--card); color: var(--tx); border-radius: calc(30 * var(--u)); box-shadow: var(--shadow); padding: max(12px, calc(30 * var(--u))) max(14px, calc(40 * var(--u))); font-size: max(16px, var(--s44)); font-weight: 600; pointer-events: none !important; animation: pilot-in 0.25s ease-out; }
+@media (orientation: portrait) {
+  /* below the maneuver card and the Settings / AI / compass row (which sit under it in guidance) */
+  .reroute-offer, .reroute-notice { left: var(--ml); width: auto; top: calc(var(--mt) + 350 * var(--u) + 12px + max(44px, calc(125 * var(--u))) + 12px); }
+  .reroute-offer { max-height: calc(100% - var(--mt) - 350 * var(--u) - 24px - max(44px, calc(125 * var(--u))) - var(--mb) - 80px); }
+}
+@media (prefers-reduced-motion: reduce) { .reroute-offer, .reroute-notice { animation: none; } }
+@media (orientation: landscape) and (max-height: 520px) {
+  .reroute-offer { padding: 10px 12px; gap: 8px; max-height: calc(100% - var(--col-top) - var(--mb) - 8px); }
+  .reroute-offer h2 { font-size: 17px; }
+  .reroute-offer h2 svg { display: none; }
+  .ro-explain { font-size: 16px; }
+  .ro-advisory { font-size: 13px; }
+  .ro-btn { min-height: 48px; }
+}

@@ -72,6 +72,12 @@ def _path_diversity(path_a: list[str], path_b: list[str]) -> float:
     return len(edges_a & edges_b) / min(len(edges_a), len(edges_b))
 
 
+def clamp_time(t_s: float, now_s: float, horizon_s: float | None) -> float:
+    """The time a traffic reading is taken at: ``t_s``, but never later than ``now_s + horizon_s`` (the prediction
+    limit). ``horizon_s=None`` is no limit."""
+    return t_s if horizon_s is None else min(t_s, now_s + horizon_s)
+
+
 def _is_merge_node(network: Network, node: str) -> bool:
     return len([e for e in network.edges if e[1] == node]) > 1
 
@@ -112,12 +118,16 @@ class AeroLinkAdvisor:
         planned: list[FlightPlan] | None = None,
         current_speed_mps: float | None = None,
         observed: TrafficObservation | None = None,
+        traffic_horizon_s: float | None = None,
     ) -> list[RouteOption]:
         """Ranked options, best first. ``planned`` defaults to the bound world's flights. ``current_speed_mps`` is
         the aircraft's observed ground speed for an in-flight query; leave it out for a departure request (the
         forecaster then treats the flight as starting from rest). ``observed`` is what other aircraft were recently
         seen flying on the corridors (built from telemetry only); ``aerolink-gbm`` turns slow corridors into later
-        ETAs. ``None`` (the default) leaves every ETA exactly as it was before this argument existed."""
+        ETAs. ``None`` (the default) leaves every ETA exactly as it was before this argument existed.
+        ``traffic_horizon_s`` is the prediction limit: every traffic reading for a point reached later than
+        ``t_s + traffic_horizon_s`` is read at ``t_s + traffic_horizon_s`` instead (ETAs are not changed). ``None``
+        reads the whole forecast."""
         paths = self._candidate_paths(origin, destination)
         if not paths:
             return []
@@ -130,6 +140,7 @@ class AeroLinkAdvisor:
                 t_s,
                 traffic,
                 planned,
+                traffic_horizon_s,
             )
             for path in paths
         ]
@@ -189,15 +200,17 @@ class AeroLinkAdvisor:
         t_s: float,
         traffic: TrafficForecast,
         planned: list[FlightPlan] | None,
+        traffic_horizon_s: float | None = None,
     ) -> RouteOption:
         dest = path[-1]
         dest_eta = next((e for e in eta_pred.etas if e.node == dest), eta_pred.etas[-1])
         eta_s = dest_eta.eta_p50
         window = (dest_eta.eta_p10, dest_eta.eta_p90)
         cruise = eta_s - t_s
-        pad_wait = self._predict_pad_wait(dest, eta_s, traffic)
-        junction_wait = self._predict_junction_wait(path, eta_pred, traffic)
-        risk = self._bunching_risk(path, eta_pred, planned)
+        h = traffic_horizon_s
+        pad_wait = self._predict_pad_wait(dest, clamp_time(eta_s, t_s, h), traffic)
+        junction_wait = self._predict_junction_wait(path, eta_pred, traffic, t_s, h)
+        risk = self._bunching_risk(path, eta_pred, planned, t_s, h)
         cost_terms = {
             "est_time_s": max(0.0, cruise),
             "expected_wait_s": pad_wait + junction_wait,
@@ -205,8 +218,8 @@ class AeroLinkAdvisor:
             "bunching_risk": risk,
         }
         total = cost_terms["est_time_s"] + cost_terms["expected_wait_s"] + self.cfg.mu_risk_s * risk
-        traffic_level = traffic.level_at(dest, eta_s, "p90")
-        reason = self._reason(path, cruise, pad_wait, junction_wait, risk, traffic)
+        traffic_level = traffic.level_at(dest, clamp_time(eta_s, t_s, h), "p90")
+        reason = self._reason(path, cruise, pad_wait, junction_wait, risk, traffic, t_s, h)
         return RouteOption(
             path=path,
             eta_s=eta_s,
@@ -241,6 +254,8 @@ class AeroLinkAdvisor:
         path: list[str],
         eta_pred: EtaPrediction,
         traffic: TrafficForecast,
+        now_s: float = 0.0,
+        horizon_s: float | None = None,
     ) -> float:
         """Wait at each merge node on the way, read at the time the aircraft is expected at that node (PLAN M5)."""
         wait = 0.0
@@ -251,7 +266,7 @@ class AeroLinkAdvisor:
             node_traffic = traffic.bins.get(node)
             occupancy = 0.0
             if node_traffic is not None and node in node_eta:
-                b = int(node_eta[node] // 60.0)
+                b = int(clamp_time(node_eta[node], now_s, horizon_s) // 60.0)
                 p90 = node_traffic.p90_arrivals.get(b, 0.0)
                 occupancy = min(1.0, p90 / max(1.0, node_traffic.capacity))
             wait += self.cfg.junction_service_s * occupancy
@@ -262,6 +277,8 @@ class AeroLinkAdvisor:
         path: list[str],
         eta_pred: EtaPrediction,
         planned: list[FlightPlan] | None,
+        now_s: float = 0.0,
+        horizon_s: float | None = None,
     ) -> float:
         """Probability-like overlap between this candidate and others at shared nodes."""
         if not planned:
@@ -273,6 +290,9 @@ class AeroLinkAdvisor:
                 if node not in my_etas:
                     continue
                 p10, p50, p90 = my_etas[node]
+                if horizon_s is not None:  # read this candidate no later than the prediction limit
+                    shift = max(0.0, p50 - (now_s + horizon_s))
+                    p10, p50, p90 = p10 - shift, p50 - shift, p90 - shift
                 # Overlap of intervals.
                 overlap = max(0.0, min(p90, eta + 60.0) - max(p10, eta - 60.0))
                 span = max(1.0, p90 - p10)
@@ -287,9 +307,11 @@ class AeroLinkAdvisor:
         junction_wait: float,
         risk: float,
         traffic: TrafficForecast,
+        now_s: float = 0.0,
+        horizon_s: float | None = None,
     ) -> str:
         dest = path[-1]
-        dest_level = traffic.level_at(dest, cruise, "p90")
+        dest_level = traffic.level_at(dest, clamp_time(cruise, now_s, horizon_s), "p90")
         parts = [f"cruise {cruise:.0f}s"]
         if pad_wait > 0:
             parts.append(f"pad wait {pad_wait:.0f}s")

@@ -31,6 +31,10 @@
     },
     "destination_node": {
       "$ref": "common.schema.json#/$defs/node_id"
+    },
+    "traffic_horizon_min": {
+      "description": "Optional prediction limit in minutes: traffic is read no later than now plus this. Absent or null reads the whole forecast.",
+      "enum": [0, 15, 30, null]
     }
   }
 }

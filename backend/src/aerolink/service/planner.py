@@ -27,7 +27,7 @@ from aerolink.forecast.gbm import GBMForecaster
 from aerolink.forecast.interface import Forecaster
 from aerolink.forecast.simdata import graph_context
 from aerolink.network import SERVED_TYPE, Network
-from aerolink.routing.aerolink import AeroLinkAdvisor, AeroLinkConfig
+from aerolink.routing.aerolink import AeroLinkAdvisor, AeroLinkConfig, clamp_time
 from aerolink.service.settings import Settings
 from aerolink.sim.state import FlightPlan
 from aerolink.traffic import TrafficForecast, forecast_traffic
@@ -314,7 +314,13 @@ class Planner:
 
     # --- options --------------------------------------------------------------------------------
     def _options(
-        self, origin: str, destination: str, t_s: float, planned: list[FlightPlan], extras: dict[str, Any]
+        self,
+        origin: str,
+        destination: str,
+        t_s: float,
+        planned: list[FlightPlan],
+        extras: dict[str, Any],
+        traffic_horizon_s: float | None = None,
     ) -> list[Option]:
         with self.lock:
             if self.method == "aerolink":
@@ -330,7 +336,9 @@ class Planner:
                         o.cost_terms["mu"],
                         cast(TrafficLevel, o.traffic),
                     )
-                    for o in eng.request_routes(origin, destination, t_s, planned, **extras)
+                    for o in eng.request_routes(
+                        origin, destination, t_s, planned, traffic_horizon_s=traffic_horizon_s, **extras
+                    )
                 ]
             forecast = self.traffic(planned, t_s)
             paths = self.network.shortest_paths(origin, destination, k=3)
@@ -343,7 +351,7 @@ class Planner:
                     0.0,
                     f"cruise {cruise:.0f}s",
                     0.0,
-                    self.level(forecast, destination, t_s + cruise),
+                    self.level(forecast, destination, clamp_time(t_s + cruise, t_s, traffic_horizon_s)),
                 )
                 for cruise, _, p in costs
             ]
@@ -358,13 +366,16 @@ class Planner:
         destination: str,
         now: datetime,
         planned: list[FlightPlan],
+        traffic_horizon_s: float | None = None,
     ) -> v5.RouteResponse:
         """Ranked route options as a contracts-v5 ``route-response``: the engine's cost terms mapped to the contract.
 
         ``cost.travel_time_s`` is T (cruise time plus predicted waits), ``cost.congestion_penalty`` is the engine's
         ``bunching_risk`` (P), ``cost.lambda`` its ``mu_risk_s`` and ``cost.total`` is C = T + lambda * P. The
         shortest-path baseline is always among the options and marked ``is_shortest``; the first option is the
-        recommended one. ``degraded`` is true when the ``cv`` fallback stood in for the configured forecaster.
+        recommended one. ``traffic_horizon_s`` is the prediction limit (traffic read no later than ``now + H``; ETAs are
+        unchanged); ``None`` reads the whole forecast. ``degraded`` is true when the ``cv`` fallback stood in for the
+        configured forecaster.
         """
         t_s = now.timestamp()
         degraded = (
@@ -397,7 +408,7 @@ class Planner:
         if origin == destination:
             return no_route("already at the destination")
         extras = self._engine_extras(t_s)  # built once: the options and the ETAs shown see the same observation
-        options = self._options(origin, destination, t_s, planned, extras)
+        options = self._options(origin, destination, t_s, planned, extras, traffic_horizon_s)
         if not options:
             return no_route(f"no corridor path from {origin} to {destination}")
         shortest = self.network.shortest_paths(origin, destination, k=1)[0]
@@ -406,7 +417,15 @@ class Planner:
             baseline = Option(shortest, t_s + cruise, 0.0, 0.0, f"cruise {cruise:.0f}s", 0.0, "low")
             options = [*options[:2], baseline]
         built = [
-            self._option_v5(o, t_s, planned, extras, is_recommended=i == 0, is_shortest=o.path == shortest)
+            self._option_v5(
+                o,
+                t_s,
+                planned,
+                extras,
+                is_recommended=i == 0,
+                is_shortest=o.path == shortest,
+                horizon_s=traffic_horizon_s,
+            )
             for i, o in enumerate(options[:3])
         ]
         texts = self._explanations(options[:3], built, t_s)
@@ -426,6 +445,7 @@ class Planner:
         *,
         is_recommended: bool,
         is_shortest: bool,
+        horizon_s: float | None = None,
     ) -> v5.RouteOption:
         etas = self._etas(o.path, t_s, planned, extras)
         at = {o.path[0]: t_s} | {e.node: e.eta_p50.timestamp() for e in etas}
@@ -436,7 +456,7 @@ class Planner:
         forecast = self.traffic(planned, t_s)
         segments = []
         for u, w in zip(o.path, o.path[1:], strict=False):
-            ends = [(n, at[n]) for n in (u, w) if n in at]
+            ends = [(n, clamp_time(at[n], t_s, horizon_s)) for n in (u, w) if n in at]
             levels = [self.level(forecast, n, t) for n, t in ends]
             expected = max(
                 (forecast.bins[n].p50_arrivals.get(int(t // 60.0), 0.0) for n, t in ends if n in forecast.bins),
@@ -532,6 +552,115 @@ class Planner:
         built = self._option_v5(o, t_s, planned, extras, is_recommended=False, is_shortest=path == shortest)
         text = f"Flown route: about {round(built.cost.travel_time_s / 60)} min to {self.names.get(path[-1], path[-1])}."
         return built.model_copy(update={"explanation": text})
+
+    # --- in-flight reroute (service/reroute.py) -------------------------------------------------------
+    def seconds_to_node(self, node: str, position: tuple[float, float, float]) -> float:
+        """Seconds to ``node`` from ``position`` (lat, lon, ground speed): the rule ``Runtime.live_eta`` uses."""
+        lat, lon, speed = position
+        p = self.network.nodes[node]
+        return distance_m(lat, lon, p["lat"], p["lon"]) / max(speed, 20.0)
+
+    def leg_seconds(
+        self, path: list[str], from_index: int, t_s: float, planned: list[FlightPlan], extras: dict[str, Any]
+    ) -> list[float]:
+        """Seconds per edge of ``path[from_index:]`` for an aircraft at ``path[from_index]`` at ``t_s``: the larger of
+        the AI's p50 leg time and the leg time at the corridor speed observed now (``extras["observed"]``)."""
+        sub = path[from_index:]
+        at = {e.node: e.eta_p50.timestamp() for e in self._etas(sub, t_s, planned, extras)}
+        observed: TrafficObservation | None = extras.get("observed")
+        prev, out = t_s, []
+        for u, v in zip(sub, sub[1:], strict=False):
+            t = max(prev, at.get(v, prev))
+            leg = t - prev
+            prev = t
+            ratio = observed.edge_ratio.get(self.network.edge_between(u, v).edge_id) if observed else None
+            if ratio is not None:
+                leg = max(leg, self.network.edge_between(u, v).length_m / (VEHICLE.cruise_speed_mps * max(ratio, 0.05)))
+            out.append(leg)
+        return out
+
+    def remaining_s(
+        self,
+        path: list[str],
+        from_index: int,
+        now: float,
+        position: tuple[float, float, float],
+        planned: list[FlightPlan],
+        extras: dict[str, Any],
+    ) -> float:
+        """Predicted seconds from now to the end of ``path`` for an aircraft at ``position`` (lat, lon, ground speed)
+        whose next node is ``path[from_index]``."""
+        to_next = self.seconds_to_node(path[from_index], position)
+        return to_next + sum(self.leg_seconds(path, from_index, now + to_next, planned, extras))
+
+    def reroute_option(
+        self,
+        path: list[str],
+        from_index: int,
+        now: float,
+        planned: list[FlightPlan],
+        prev_option: v5.RouteOption,
+        position: tuple[float, float, float],
+        extras: dict[str, Any] | None = None,
+    ) -> v5.RouteOption:
+        """The whole new route of an aircraft that switches to ``path`` in flight (``path[:from_index]`` is as before).
+        Segments before ``from_index`` are the previous option's; the rest are scored from the aircraft's time at
+        ``path[from_index]``."""
+        extras = self._engine_extras(now) if extras is None else extras
+        to_next = self.seconds_to_node(path[from_index], position)
+        t0 = now + to_next
+        sub = path[from_index:]
+        etas = self._etas(sub, t0, planned, extras)
+        at = {sub[0]: t0} | {e.node: e.eta_p50.timestamp() for e in etas}
+        dest = etas[-1]
+        remaining = to_next + sum(self.leg_seconds(path, from_index, t0, planned, extras))
+        arrival = now + remaining  # the arrival time follows the combined (AI and observed) remaining time
+        shift = arrival - dest.eta_p50.timestamp()  # the AI's window keeps its width
+        forecast = self.traffic(planned, now)
+        before = {(s.from_, s.to): s for s in prev_option.segments}
+        segments: list[v5.SegmentCongestion] = []
+        for i, (u, w) in enumerate(zip(path, path[1:], strict=False)):
+            if i < from_index and (u, w) in before:
+                segments.append(before[(u, w)])
+                continue
+            ends = [(n, at.get(n, now)) for n in (u, w)]
+            levels = [self.level(forecast, n, t) for n, t in ends]
+            expected = max(
+                (forecast.bins[n].p50_arrivals.get(int(t // 60.0), 0.0) for n, t in ends if n in forecast.bins),
+                default=0.0,
+            )
+            segments.append(
+                v5.SegmentCongestion(
+                    from_=u,
+                    to=w,
+                    enter_at=ts(at.get(u, now)),
+                    level=max(levels, key=("low", "moderate", "heavy").index),
+                    expected_aircraft=round(expected, 3),
+                )
+            )
+        common = 0
+        while common < min(len(path), len(prev_option.path)) and path[common] == prev_option.path[common]:
+            common += 1
+        via = path[min(common, len(path) - 1)]  # the first node of the new route that the old one did not have
+        shortest = self.network.shortest_paths(path[0], path[-1], k=1)[0]
+        place, where = self.names.get(path[-1], path[-1]), self.names.get(via, via)
+        text = f"Rerouted in flight: about {round(remaining / 60)} min to {place} via {where}."
+        return v5.RouteOption(
+            option_id=uuid4(),
+            is_recommended=True,
+            is_shortest=path == shortest,
+            distance_m=self.network.route_length_m(path),
+            path=path,
+            waypoints=self._waypoints(path),
+            eta=v5.EtaWindow(
+                time=ts(arrival),
+                p10=ts(dest.eta_p10.timestamp() + shift),
+                p90=ts(dest.eta_p90.timestamp() + shift),
+            ),
+            cost=v5.Cost(travel_time_s=remaining, congestion_penalty=0.0, lambda_=0.0, total=remaining),
+            segments=segments,
+            explanation=text,
+        )
 
     def edge_traffic(self, planned: list[FlightPlan], t_s: float) -> list[v5.EdgeTraffic]:
         """Per corridor edge: the level now, in 15 and in 30 minutes (the busier of its two ends)."""

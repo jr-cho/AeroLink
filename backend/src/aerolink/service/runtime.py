@@ -51,6 +51,9 @@ class Runtime:
     buffer: list[dict[str, Any]] = field(default_factory=list)
     started: float = field(default_factory=time.monotonic)
     route_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    offers: dict[str, c.RerouteOffer] = field(default_factory=dict)  # flight id -> the in-flight reroute on offer
+    reroute_blocked: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)  # flight id -> declined/unflyable
+    reroute_locks: dict[str, asyncio.Lock] = field(default_factory=dict)  # one decision or check at a time per flight
 
     def __post_init__(self) -> None:
         self.planner.live = self.live  # the planner reads the live tracks for the engine's observed corridors
@@ -282,7 +285,32 @@ class Runtime:
             flight=flight,
             nearby=nearby,
             route_congestion=congestion,
+            reroute_offer=self.offer_of(aircraft_id),
         )
+
+    def offer_of(self, aircraft_id: str) -> c.RerouteOffer | None:
+        """The reroute on offer to this aircraft's flying flight (None when it is not flying or nothing is offered)."""
+        row = self.active_flight_of(aircraft_id)
+        if row is None or row["status"] != "flying":
+            return None
+        return self.offers.get(row["flight_id"])
+
+    def reroute_lock(self, flight_id: str) -> asyncio.Lock:
+        return self.reroute_locks.setdefault(flight_id, asyncio.Lock())
+
+    def set_offer(self, flight_id: str, offer: c.RerouteOffer | None) -> None:
+        """Store (or clear) a flight's offer; pilots' screens get a snapshot when the offer appears, goes or changes."""
+        old = self.offers.get(flight_id)
+        if offer is None:
+            self.offers.pop(flight_id, None)
+        else:
+            self.offers[flight_id] = offer
+        if (old is None) != (offer is None) or (
+            old is not None
+            and offer is not None
+            and (old.offer_id != offer.offer_id or old.explanation != offer.explanation)
+        ):
+            self.changed.set()
 
     def _last_flight(self, aircraft_id: str) -> dict[str, Any] | None:
         mine = [f for f in self.flights.values() if f["aircraft_id"] == aircraft_id]

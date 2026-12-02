@@ -21,6 +21,7 @@ SECTIONS = {
     "Traffic": ("traffic", "now-and-predicted"),
     "Live snapshot": ("live-snapshot", "basic"),
     "Pilot snapshot": ("pilot-snapshot", "flying"),
+    "Reroute decision": ("reroute-decision", "accept"),
 }
 
 
