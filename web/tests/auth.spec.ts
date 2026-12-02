@@ -44,9 +44,6 @@ test("good login: disclaimer modal, I understand, /ops with the name; it stays a
   await expect(page.getByTestId("whoami")).toHaveText("Judge");
 
   // it does not come back in the same session (navigate within the app and reload)
-  await page.getByRole("link", { name: "Aircraft" }).click();
-  await expect(page).toHaveURL(/\/ops\/aircraft$/);
-  await expect(modal).toHaveCount(0);
   await page.reload();
   await expect(page.getByTestId("whoami")).toHaveText("Judge");
   await expect(modal).toHaveCount(0);

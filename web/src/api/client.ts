@@ -6,10 +6,8 @@
  * Cookies (`aerolink_ops`, `aerolink_pilot`) are same-origin and set by the backend; this file never reads them.
  */
 import type {
-  AccuracyBody,
   AircraftRow,
   Disclaimer,
-  EvalBody,
   Flight,
   NetworkCollection,
   OpsMe,
@@ -107,11 +105,9 @@ export const api = {
   aircraft: () => get<AircraftRow[]>("/api/aircraft"),
   qrUrl: (id: string) => apiUrl(`/api/aircraft/${encodeURIComponent(id)}/qr`),
   rotateCode: (id: string) => post<unknown>(`/api/aircraft/${encodeURIComponent(id)}/rotate-code`),
-  // Ops: scenarios, results
+  // Ops: scenarios
   scenarios: () => get<ScenarioList>("/api/scenarios"),
   setScenario: (name: string) => request<{ scenario: string; state: string }>("PUT", "/api/scenario", { name }),
-  accuracy: () => get<AccuracyBody>("/api/predictions/accuracy"),
-  evalResults: () => get<EvalBody>("/api/eval"),
 };
 
 export type Api = typeof api;

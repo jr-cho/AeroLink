@@ -5,8 +5,7 @@ export type Route =
   | { name: "landing" }
   | { name: "login" }
   | { name: "ops" }
-  | { name: "ops-aircraft" }
-  | { name: "ops-demo" }
+  | { name: "ops-legacy" }
   | { name: "pilot" }
   | { name: "pilot-pair" }
   | { name: "device"; id: string }
@@ -17,8 +16,7 @@ export function matchRoute(pathname: string): Route {
   if (p === "/" || p === "") return { name: "landing" };
   if (p === "/login") return { name: "login" };
   if (p === "/ops") return { name: "ops" };
-  if (p === "/ops/aircraft") return { name: "ops-aircraft" };
-  if (p === "/ops/demo") return { name: "ops-demo" };
+  if (p === "/ops/aircraft" || p === "/ops/demo") return { name: "ops-legacy" };
   if (p === "/pilot") return { name: "pilot" };
   if (p === "/pilot/pair") return { name: "pilot-pair" };
   const m = /^\/device\/([^/]+)$/.exec(p);

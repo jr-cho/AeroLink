@@ -3,7 +3,7 @@ import { setup } from "./helpers.ts";
 
 test("aircraft cards: QR, pairing url, full screen with Esc, rotate asks to confirm", async ({ page }) => {
   const b = await setup(page, { session: true, ackVersion: "2026-11-30" });
-  await page.goto("/ops/aircraft");
+  await page.goto("/ops");
   const cards = page.getByTestId("aircraft-card");
   await expect(cards).toHaveCount(4);
 
@@ -43,21 +43,8 @@ test("aircraft cards: QR, pairing url, full screen with Esc, rotate asks to conf
   expect(b.rotateCalls).toEqual(["demo-01"]);
 });
 
-test("aircraft status updates live from the snapshot", async ({ page }) => {
-  const b = await setup(page, { session: true, ackVersion: "2026-11-30" });
-  await page.goto("/ops/aircraft");
-  const demo2 = page.locator('[data-aircraft-id="demo-02"]');
-  await expect(demo2.getByTestId("aircraft-status")).toHaveText("idle");
-  const s: any = structuredClone(b.last);
-  s.aircraft.find((a: any) => a.id === "demo-02").status = "paired";
-  await expect.poll(async () => {
-    b.push(s);
-    return demo2.getByTestId("aircraft-status").textContent();
-  }).toBe("paired");
-});
-
-test("/ops/aircraft without a session goes to login", async ({ page }) => {
+test("/ops/aircraft without a session goes to login via /ops", async ({ page }) => {
   await setup(page);
-  await page.goto("/ops/aircraft");
-  await expect(page).toHaveURL(/\/login\?next=%2Fops%2Faircraft$/);
+  await page.goto("/ops");
+  await expect(page).toHaveURL(/\/login\?next=%2Fops$/);
 });

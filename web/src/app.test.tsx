@@ -6,7 +6,6 @@ import { OpsSessionProvider } from "./auth/OpsSession.tsx";
 import { BANNER_FALLBACK } from "./disclaimer/fallback.ts";
 import { DisclaimerModal } from "./disclaimer/DisclaimerModal.tsx";
 import { DisclaimerProvider } from "./disclaimer/DisclaimerProvider.tsx";
-import { initialLive, liveReducer } from "./live/LiveProvider.tsx";
 import { corridorLevels, edgeKey } from "./map/network.ts";
 import { Login } from "./login/Login.tsx";
 import { matchRoute, safeNext } from "./router.tsx";
@@ -95,7 +94,8 @@ describe("routing and helpers", () => {
     expect(matchRoute("/").name).toBe("landing");
     expect(matchRoute("/login").name).toBe("login");
     expect(matchRoute("/ops/").name).toBe("ops");
-    expect(matchRoute("/ops/aircraft").name).toBe("ops-aircraft");
+    expect(matchRoute("/ops/aircraft").name).toBe("ops-legacy");
+    expect(matchRoute("/ops/demo").name).toBe("ops-legacy");
     expect(matchRoute("/pilot").name).toBe("pilot");
     expect(matchRoute("/pilot/pair").name).toBe("pilot-pair");
     expect(matchRoute("/device/demo-01")).toEqual({ name: "device", id: "demo-01" });
@@ -116,11 +116,6 @@ describe("routing and helpers", () => {
     expect(now.get(edgeKey("wp-b", "wp-a"))).toBe("moderate");
     expect(corridorLevels([...edges], "in_15_min").get(edgeKey("wp-a", "wp-b"))).toBe("moderate");
     expect(corridorLevels([...edges], "in_30_min").get(edgeKey("wp-a", "wp-b"))).toBe("low");
-  });
-  it("the live reducer keeps the latest snapshot", () => {
-    const s = liveReducer(initialLive, { type: "snapshot", snapshot: { aircraft: [] } as never });
-    expect(s.count).toBe(1);
-    expect(liveReducer(s, { type: "reset" }).snapshot).toBeNull();
   });
   it("formats in aviation units", () => {
     expect(fmtKt(50)).toBe("97 kt");

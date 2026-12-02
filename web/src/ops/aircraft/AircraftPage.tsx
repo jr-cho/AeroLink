@@ -1,9 +1,8 @@
-/** `/ops/aircraft` (D17): every pairable aircraft with its QR, live status, full-screen, print and rotate. */
+/** The Aircraft section of `/ops` (D17): every pairable aircraft with its QR, live status, full-screen, print and rotate. */
 import { Maximize2, Printer, RotateCw, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api/client.ts";
 import type { AircraftRow } from "../../api/types.ts";
-import { useLive } from "../../live/LiveProvider.tsx";
 import { fmtAgo } from "../../shared/format.ts";
 
 const POLL_MS = 5000;
@@ -48,7 +47,6 @@ export function AircraftPage() {
   const [confirm, setConfirm] = useState<AircraftRow | null>(null);
   const [rotating, setRotating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const live = useLive();
 
   const load = useCallback(async () => {
     const r = await api.aircraft();
@@ -63,9 +61,6 @@ export function AircraftPage() {
     const t = window.setInterval(() => void load(), POLL_MS);
     return () => window.clearInterval(t);
   }, [load]);
-
-  // The live stream updates status and last seen between polls.
-  const liveById = useMemo(() => new Map((live.snapshot?.aircraft ?? []).map((a) => [a.id, a])), [live.snapshot]);
 
   async function rotate() {
     if (!confirm) return;
@@ -101,9 +96,8 @@ export function AircraftPage() {
       {rows && rows.length === 0 && <p className="muted">No pairable aircraft yet.</p>}
       <div className="aircraft-grid">
         {rows?.map((r) => {
-          const lv = liveById.get(r.id);
-          const status = lv && (lv.status === "idle" || lv.status === "paired" || lv.status === "flying") ? lv.status : r.status;
-          const lastSeen = lv?.last_seen ?? r.last_seen;
+          const status = r.status;
+          const lastSeen = r.last_seen;
           return (
             <article key={r.id} className="aircraft-card" data-testid="aircraft-card" data-aircraft-id={r.id} data-pairing-url={r.pairing_url ?? undefined}>
               <header>

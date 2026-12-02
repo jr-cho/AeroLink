@@ -215,14 +215,3 @@ export function aircraftRows(site = "https://aerolink.example"): AircraftRow[] {
   const unit = { ...row("unit-001", "UNIT1", "unit", "idle", 0), pairing_url: null, last_seen: null };
   return [row("demo-01", "DEMO1", "demo", "flying", 1), row("demo-02", "DEMO2", "demo", "idle", 0), row("demo-03", "DEMO3", "demo", "paired", 1), unit];
 }
-
-export const ACCURACY: AccuracyBody = {
-  forecaster: "aerolink-gbm",
-  n_flights: 3,
-  eta_mae_s: 41,
-  eta_p90_abs_error_s: 88,
-  coverage: 0.67,
-  samples: [
-    { flight_id: "c0ffee00-1234-4abc-8def-0123456789ab", callsign: "DEMO1", predicted_arrival: "2026-11-24T12:49:10Z", actual_arrival: "2026-11-24T12:49:40Z", error_s: 30 },
-  ],
-};

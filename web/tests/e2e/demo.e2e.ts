@@ -1,6 +1,6 @@
 /**
  * The full AeroLink demonstration (PLAN section 5) against the REAL stack through Caddy, in two browser contexts:
- * an Ops laptop (1440 px) and a pilot phone (375 px). Nine steps, 0 to 8. Run it with `scripts/demo.sh --check`.
+ * an Ops laptop (1440 px) and a pilot phone (375 px). Seven steps, 0 to 6. Run it with `scripts/demo.sh --check`.
  *
  * Environment (set by scripts/demo.sh):
  *   E2E_BASE          https://localhost (or https://localhost:8443, a real domain, ...)
@@ -13,8 +13,9 @@
  * EPIC-08 ended NO WIN: the AI agrees with shortest path on this network, so the test never asserts a route
  * advantage. It asserts what the demo does show: options with the cost terms and an explanation, a recommended route
  * that is the shortest path ("AI agrees with shortest path") or, if the model ever differs, a distinct shortest option;
- * a flight; a result card that states facts about a simulated alternative without crediting the AI; and the Ops
- * panel's plain "No AI route advantage on the demo" line.
+ * a flight; and a result card that states facts about a simulated alternative without crediting the AI.
+ * Ops appears only to log in, accept its disclaimer, show the QR (and, at the end, rotate the code); the B0-vs-AI numbers
+ * are read from backend/eval-results/eval.md, not from an Ops panel.
  */
 import { expect, test, type APIResponse, type BrowserContext, type Page } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -107,7 +108,7 @@ interface Aircraft {
   status: string;
 }
 
-test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
+test("the PLAN section 5 demonstration, steps 0 to 6", async ({ browser }) => {
   if (!PASSWORD) throw new Error("set E2E_OPS_PASSWORD (scripts/demo.sh does it)");
   const route = JSON.parse(readFileSync(ROUTE_FILE, "utf8")) as DemoRoute;
   const noWin = route.window_s === null;
@@ -122,7 +123,7 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
   const state = async () => (await json<{ aircraft: Aircraft[] }>(await opsCtx.request.get("/api/state"), "/api/state")).aircraft;
 
   // -------------------------------------------------------------------------------------------------- step 0
-  await test.step("0. landing page, Ops login as Judge, Ops disclaimer, QR from /ops/aircraft, pilot pairs and acknowledges", async () => {
+  await test.step("0. landing page, Ops login as Judge, Ops disclaimer, QR from /ops, pilot pairs and acknowledges", async () => {
     await ops.goto("/");
     await expect(ops.getByTestId("entry-ops")).toBeVisible();
     await expect(ops.getByTestId("entry-pilot")).toBeVisible();
@@ -146,7 +147,7 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
     expect(put.status(), "PUT /api/scenario").toBe(200);
     await sleep(10_000);
 
-    await ops.goto("/ops/aircraft");
+    await ops.goto("/ops");
     const card = ops.locator(`[data-testid=aircraft-card][data-aircraft-id="${aircraftId}"]`);
     await expect(card).toBeVisible({ timeout: 20_000 });
     const pairingUrl = await card.getAttribute("data-pairing-url");
@@ -169,29 +170,8 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
   });
 
   // -------------------------------------------------------------------------------------------------- step 1
-  await test.step("1. aircraft telemetry is live on /ops and the aircraft move", async () => {
-    await ops.goto("/ops");
-    await until("an aircraft count above 0 on /ops", 60_000, 1_000, async () => {
-      const m = /(\d+) aircraft/.exec((await ops.getByTestId("aircraft-count").textContent()) ?? "");
-      return m && Number(m[1]) > 0 ? Number(m[1]) : undefined;
-    });
-    const before = new Map((await state()).map((a) => [a.id, a]));
-    expect(before.size).toBeGreaterThan(0);
-    const moved = await until("a simulated aircraft that changes position", 90_000, 3_000, async () => {
-      for (const a of await state()) {
-        const b = before.get(a.id);
-        if (b && (Math.abs(a.lat - b.lat) > 1e-5 || Math.abs(a.lon - b.lon) > 1e-5)) return a.id;
-      }
-      return undefined;
-    });
-    expect(moved).toBeTruthy();
-    await expect(ops.locator(".attribution")).toContainText("OpenStreetMap");
-    await shot(ops, "1-ops-live");
-  });
-
-  // -------------------------------------------------------------------------------------------------- step 2
   let agrees = false;
-  await test.step("2. the pilot requests the demo destination: options with a Recommended badge; 'AI agrees with shortest path' when it is the shortest", async () => {
+  await test.step("1. the pilot requests the demo destination: options with a Recommended badge; 'AI agrees with shortest path' when it is the shortest", async () => {
     // The scripted traffic needs a few seconds after the restart before a flight can start; the request itself works at once.
     await expect(pilot.getByTestId("origin")).toBeVisible();
     await pilot.locator(`input[name=destination][value="${route.destination}"]`).check();
@@ -216,8 +196,8 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
     await shotTop(pilot, "2-pilot-options-map");
   });
 
-  // -------------------------------------------------------------------------------------------------- step 3
-  await test.step("3. the compare panel shows T, P, lambda and C, and the explanation text", async () => {
+  // -------------------------------------------------------------------------------------------------- step 2
+  await test.step("2. the compare panel shows T, P, lambda and C, and the explanation text", async () => {
     const compare = pilot.getByTestId("compare");
     await expect(compare).toBeVisible();
     if (agrees) await expect(pilot.getByTestId("col-both")).toBeVisible();
@@ -236,17 +216,15 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
     await shot(pilot, "3-pilot-compare");
   });
 
-  // -------------------------------------------------------------------------------------------------- step 4
-  let startedAt = 0;
-  await test.step("4. Use this route: the demo aircraft flies it through the simulator (moves on the pilot side and on /ops)", async () => {
+  // -------------------------------------------------------------------------------------------------- step 3
+  await test.step("3. Use this route: the demo aircraft flies it through the simulator (moves on the pilot side and in the Ops state)", async () => {
     const start = (await state()).find((a) => a.id === aircraftId);
     expect(start, `${aircraftId} is in the Ops state`).toBeTruthy();
     await pilot.getByRole("button", { name: "Use this route" }).click();
     await expect(pilot.getByTestId("flight-panel")).toBeVisible({ timeout: 30_000 });
     await expect(pilot.getByTestId("flight-error")).toHaveCount(0);
-    startedAt = Date.now();
-    // On /ops: the aircraft is flying and its position changes.
-    await until(`${aircraftId} flying and away from its pad on /ops`, 120_000, 2_000, async () => {
+    // In the Ops state (`GET /api/state`): the aircraft is flying and its position changes.
+    await until(`${aircraftId} flying and away from its pad in the Ops state`, 120_000, 2_000, async () => {
       const a = (await state()).find((x) => x.id === aircraftId);
       return a && a.status === "flying" && (Math.abs(a.lat - start!.lat) > 1e-4 || Math.abs(a.lon - start!.lon) > 1e-4) ? a : undefined;
     });
@@ -258,13 +236,10 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
     });
     await shot(pilot, "4-pilot-flying");
     await shotTop(pilot, "4-pilot-flying-map");
-    await ops.goto("/ops");
-    await expect(ops.getByTestId("aircraft-count")).toContainText("aircraft");
-    await shot(ops, "4-ops-flying");
   });
 
-  // -------------------------------------------------------------------------------------------------- step 5
-  await test.step("5. traffic builds on the shortest corridor (predicted, then actual) and the prediction-vs-actual panel shows numbers", async () => {
+  // -------------------------------------------------------------------------------------------------- step 4
+  await test.step("4. traffic builds on the shortest corridor (predicted, then actual) until the flight lands", async () => {
     const edges = new Set<string>();
     for (let i = 0; i + 1 < route.shortest_path.length; i++) {
       edges.add(`${route.shortest_path[i]}->${route.shortest_path[i + 1]}`);
@@ -273,7 +248,6 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
     const timeoutMs = Math.max(2 * (route.ai_travel_time_s / SPEED) * 1000, 120_000) + 180_000;
     let maxNow = 0;
     let maxPredicted = 0;
-    let midShot = false;
     await until("the pilot's result card (the flight to land)", timeoutMs, 4_000, async () => {
       const t = await json<{ edges: { edge: string; now: string; in_15_min: string; in_30_min: string }[] }>(await opsCtx.request.get("/api/traffic"), "/api/traffic");
       for (const e of t.edges) {
@@ -281,31 +255,13 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
         maxNow = Math.max(maxNow, RANK[e.now] ?? 0);
         maxPredicted = Math.max(maxPredicted, RANK[e.in_15_min] ?? 0, RANK[e.in_30_min] ?? 0);
       }
-      if (!midShot && Date.now() - startedAt > (route.ai_travel_time_s / SPEED) * 500) {
-        midShot = true;
-        await ops.goto("/ops");
-        await expect(ops.getByTestId("hotspots-now")).toBeVisible({ timeout: 20_000 });
-        await ops.locator('[data-horizon="in_15_min"]').click();
-        await shot(ops, "5-ops-traffic-predicted");
-        await ops.locator('[data-horizon="now"]').click();
-        await shot(ops, "5-ops-traffic-now");
-        // Recorded, not asserted: how far the live ETA has moved from the prediction at this point of the flight.
-        const shift = await pilot.getByTestId("eta-shift").textContent().catch(() => null);
-        test.info().annotations.push({ type: "pilot-eta-shift-mid-flight", description: shift ?? "n/a" });
-      }
       return (await pilot.getByTestId("result-card").count()) > 0 ? true : undefined;
     });
     expect(Math.max(maxNow, maxPredicted), "traffic above 'low' was seen on a corridor of the shortest path (now or predicted)").toBeGreaterThan(0);
-    await ops.goto("/ops/demo");
-    await expect(ops.getByTestId("accuracy-panel")).toBeVisible();
-    await expect(ops.getByTestId("eval-table")).toBeVisible({ timeout: 20_000 });
-    await expect(ops.getByTestId("eval-table")).toContainText(/\d/);
-    await ops.getByTestId("accuracy-panel").scrollIntoViewIfNeeded();
-    await shot(ops, "5-ops-prediction-vs-actual");
   });
 
-  // -------------------------------------------------------------------------------------------------- step 6
-  await test.step("6. the aircraft landed: the result card compares predicted and actual arrival and states the simulated alternative", async () => {
+  // -------------------------------------------------------------------------------------------------- step 5
+  await test.step("5. the aircraft landed: the result card compares predicted and actual arrival and states the simulated alternative", async () => {
     const card = pilot.getByTestId("result-card");
     await expect(card).toBeVisible();
     await expect(pilot.getByTestId("result-flown")).toContainText("Recommended");
@@ -329,25 +285,9 @@ test("the PLAN section 5 demonstration, steps 0 to 8", async ({ browser }) => {
     await shotTop(pilot, "6-pilot-landed-map");
   });
 
-  // -------------------------------------------------------------------------------------------------- step 7
-  await test.step("7. B0 against AI: /api/eval (AI never worse) and the Ops panel's plain no-advantage line", async () => {
-    const body = await json<{ scenarios?: { scenario: string; delta_ai_minus_b0?: { door_to_door_mean_s?: number } }[] }>(await opsCtx.request.get("/api/eval"), "/api/eval");
-    const row = body.scenarios?.find((r) => r.scenario === route.scenario);
-    expect(row, `/api/eval has a row for ${route.scenario}`).toBeTruthy();
-    const delta = row?.delta_ai_minus_b0?.door_to_door_mean_s;
-    expect(typeof delta, "the row carries delta_ai_minus_b0.door_to_door_mean_s").toBe("number");
-    expect(delta as number, "the AI is never worse than B0 on the demo scenario (door-to-door mean)").toBeLessThanOrEqual(0);
-    await ops.goto("/ops/demo");
-    await expect(ops.getByTestId("eval-table")).toBeVisible({ timeout: 20_000 });
-    if (noWin) await expect(ops.getByTestId("eval-demo-nowin")).toContainText("No AI route advantage on the demo");
-    else await expect(ops.getByTestId("eval-demo-window")).toBeVisible();
-    await ops.getByTestId("eval-panel").scrollIntoViewIfNeeded();
-    await shot(ops, "7-ops-eval");
-  });
-
-  // -------------------------------------------------------------------------------------------------- step 8
-  await test.step("8. Ops rotates the aircraft's code: the pilot is sent back to the landing page with a message", async () => {
-    await ops.goto("/ops/aircraft");
+  // -------------------------------------------------------------------------------------------------- step 6
+  await test.step("6. Ops rotates the aircraft's code: the pilot is sent back to the landing page with a message", async () => {
+    await ops.goto("/ops");
     const card = ops.locator(`[data-testid=aircraft-card][data-aircraft-id="${aircraftId}"]`);
     await expect(card).toBeVisible();
     await card.getByRole("button", { name: "Rotate code" }).click();
