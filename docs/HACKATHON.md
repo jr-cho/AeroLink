@@ -65,23 +65,23 @@ On the demo scenario B0 and AI both have a door-to-door mean of 2,489.5 s and a 
 | Interface | User | What they do |
 |---|---|---|
 | **Landing page** `/` | everyone | choose **Pilot** (scan a QR) or **Ops** (log in) |
-| **AeroLink Ops** `/ops` (login as `Judge`) | judges, operations staff | live aircraft on the map, corridor traffic now and predicted, flight results, predicted against actual, B0 against AI results, scenario restart; **Aircraft** page `/ops/aircraft` with every demo aircraft's QR code |
+| **AeroLink Ops** `/ops` (login as `Judge`) | judges, operations staff | the Aircraft page (every demo aircraft's QR code: show full screen, print, rotate) and a Simulation panel (scenario, **Restart**) |
 | **Pilot** `/pilot` (paired by QR, from a phone) | a pilot | "Where to?", route options with the shortest path and the **Recommended** route side by side, the cost comparison and the explanation, **Use this route**, the live flight, and the result card after landing |
 
 ---
 
 ## Demo script (about 6 minutes, honest outcome)
 
-Preparation (not timed): `scripts/demo.sh` starts the stack, restarts the scenario so every demo aircraft is at its home pad, and prints the URLs, the demo route, the simulator speed (about 18, chosen so the flight lasts about 2.5 minutes; `--speed` changes it) and the expected landing time. Wait about 10 seconds, then log in to Ops as `Judge` on the projector and open `/ops/aircraft`. Have a phone ready.
+Preparation (not timed): `scripts/demo.sh` starts the stack, restarts the scenario so every demo aircraft is at its home pad, and prints the URLs, the demo route, the simulator speed (about 18, chosen so the flight lasts about 2.5 minutes; `--speed` changes it) and the expected landing time. Wait about 10 seconds, then log in to Ops as `Judge` on the projector (the Aircraft page `/ops` opens). Have a phone ready. The B0 against AI numbers are read from `backend/eval-results/eval.md`, not from an Ops panel.
 
 **The honest story:** on this network a detour never paid off, so the AI agrees with shortest path (B0 equals AI in all nine scenarios). The demo scenario has a **synthetic, labelled** slowdown on the corridor of the shortest route that the route engine is not told about. What the demo shows is what the AI does deliver: a predicted arrival time and congestion that you can compare with what really happens, a slowdown that becomes visible from live traffic, and routing that is never worse.
 
-1. **Two ways in (0:30).** The landing page: Pilot and Ops. Log in to Ops as `Judge`; the AI disclaimer and the persistent line "Prototype · advisory only · not certified · not for flight · not ATC". The map shows simulated aircraft flying the corridors; the traffic panel shows predicted congestion.
-2. **A pilot gets into an aircraft (1:00).** On `/ops/aircraft`, show `demo-01`'s QR full screen. Scan it with the phone: the phone opens, acknowledges the one-time disclaimer, and becomes the pilot dashboard for that aircraft, with its callsign and no account.
+1. **Two ways in (0:30).** The landing page: Pilot and Ops. Log in to Ops as `Judge`; the AI disclaimer and the persistent line "Prototype · advisory only · not certified · not for flight · not ATC". Ops is only the QR page and the Simulation panel; the demo is the pilot's.
+2. **A pilot gets into an aircraft (1:00).** On `/ops`, show `demo-01`'s QR full screen. (Before a take, the Simulation panel's **Restart** sends every demo aircraft back to its home pad.) Scan it with the phone: the phone opens, acknowledges the one-time disclaimer, and becomes the pilot dashboard for that aircraft, with its callsign and no account.
 3. **Where to? (1:00).** The pilot picks the demo destination (`ev-lal` to `ev-water-st`, `demo-route.json`). The options appear with ETA windows and predicted congestion; "Why this route" shows `T`, `P`, `λ` and `C` and the plain-text explanation, and the screen says "AI agrees with shortest path". Say why: the alternatives are longer (`eval.md`), so the AI stays on the shortest route.
-4. **Fly it (about 2:30, the landing time `demo.sh` printed).** **Use this route.** The aircraft takes off in the simulator and flies; show it moving on the phone's map and on the Ops map. On Ops the hidden slowdown shows as heavier traffic on the corridor, the pilot's live ETA moves later than the prediction, and the prediction-versus-actual panel fills in.
-5. **The result (1:00).** The aircraft lands and the pilot's result card shows predicted against actual arrival, and how long the **next-best route** would have taken in the simulation (labelled simulated; the card states a fact and does not credit the AI). On Ops, the B0-against-AI table and the plain line "No AI route advantage on the demo". Read out: B0 and AI are equal, 2,489.5 s mean door-to-door for both (`eval.md`); the AI's value is ETA accuracy (62.4 s against 119.8 s mean error, `aerolink-gbm.json`).
-6. **Sign-out (0:30).** On `/ops/aircraft` choose **Rotate code**: the phone is sent back to the landing page.
+4. **Fly it (about 2:30, the landing time `demo.sh` printed).** **Use this route.** The aircraft takes off in the simulator and flies; show it moving on the phone's map. The pilot's live ETA moves later than the prediction as the hidden slowdown takes effect.
+5. **The result (1:00).** The aircraft lands and the pilot's result card shows predicted against actual arrival, and how long the **next-best route** would have taken in the simulation (labelled simulated; the card states a fact and does not credit the AI). Read out from `backend/eval-results/eval.md` (the honest NO-WIN result, no AI route advantage on the demo): B0 and AI are equal, 2,489.5 s mean door-to-door for both (`eval.md`); the AI's value is ETA accuracy (62.4 s against 119.8 s mean error, `aerolink-gbm.json`).
+6. **Sign-out (0:30).** On `/ops` choose **Rotate code**: the phone is sent back to the landing page.
 
 Total: about 6.5 minutes with the flight at the default speed.
 
@@ -96,7 +96,7 @@ The full run is automated as `scripts/demo.sh --check`.
 | Site | https://aerolink.jr-cho.com |
 | Ops user | `Judge` |
 | Password | **given by the team** (never written in this repository) |
-| Scan a demo QR | log in, open **Aircraft** (`/ops/aircraft`), and scan a demo aircraft's QR with a phone camera; the phone becomes that aircraft's pilot dashboard |
+| Scan a demo QR | log in (the Aircraft page `/ops` opens), and scan a demo aircraft's QR with a phone camera; the phone becomes that aircraft's pilot dashboard |
 | Repository | *TBD* |
 | Eval results | `backend/eval-results/` |
 | Run locally | [README Quickstart](../README.md#quickstart) |

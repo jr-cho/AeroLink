@@ -20,7 +20,7 @@ flowchart TD
     API --> DB[("SQLite")]
     API --> CADDY["Caddy: TLS, web app, basemap"]
     CADDY --> PILOT["Pilot view (QR-paired)"]
-    CADDY --> OPS["Ops view (login)"]
+    CADDY --> OPS["Ops view (login): aircraft QR page, simulation restart"]
 ```
 
 | Piece | Where | Role |
@@ -32,7 +32,7 @@ flowchart TD
 | Simulator | `backend/src/aerolink/sim/` | deterministic scenarios; `post.py` replays a scenario over HTTP; `demo_flight.py` flies a paired demo aircraft |
 | Evaluation | `backend/src/aerolink/eval/` | `harness.py` (B0 against AI), `demo.py` (the demo window) |
 | Offline tooling | `backend/src/aerolink/realdata/`, `backend/src/aerolink/airspace/` | real-flight training data (adsb.lol); the network build from FAA and FDOT data. Neither runs in the service. |
-| Web | `web/` | one React + TypeScript + MapLibre app: landing page, Ops, Pilot |
+| Web | `web/` | one React + TypeScript + MapLibre app: landing page, Ops (Aircraft/QR page and Simulation panel), Pilot |
 | Edge | `caddy/` | Caddy serves the built web app and the basemap, proxies `/api`, `/ws`, `/healthz`, `/readyz` to the backend, and does TLS |
 
 ## 2. Data flow
@@ -41,7 +41,7 @@ flowchart TD
 2. **Estimate.** `state.py` turns live tracks into the current traffic state: aircraft per node, average speed, site occupancy. A `TrafficObserver` (`forecast/features.py`) keeps the last 5 minutes of position fixes and computes, per corridor edge, how fast aircraft recently flew compared with the nominal cruise speed. The evaluation harness builds this observation from the simulation's telemetry; the service builds it from the live tracks with `build_observation` in `Planner._engine_extras` (`backend/src/aerolink/service/planner.py`) once per request, and passes the same observation to the engine's ranking and to the ETAs shown to the pilot (`backend/tests/test_service_observed.py`).
 3. **Predict.** For a route request the engine asks the forecaster for an ETA window for each candidate path (the model sees the observed corridor speeds). The planned flights' predicted arrival times become expected arrivals per node and minute, and so a congestion level (`low`, `moderate`, `heavy`). Every 10 seconds the service refreshes the corridor forecast for the traffic panel.
 4. **Rank.** The engine scores each candidate with `C = T + λP` at the times the aircraft would reach each leg, and returns up to three options, ranked, with the shortest path always present and marked.
-5. **Show.** Pilot and Ops get REST responses and WebSocket snapshots from the same state. A flight chosen by a pilot is stored; for a demo aircraft the simulator flies it, and after landing the flight carries its `result`.
+5. **Show.** Pilot and Ops get REST responses from the same state, and the backend also serves WebSocket snapshots (`/ws/live`; the web app does not use them for Ops now). A flight chosen by a pilot is stored; for a demo aircraft the simulator flies it, and after landing the flight carries its `result`.
 
 ## 3. Contracts v5
 
@@ -174,7 +174,7 @@ From [PLAN-Simplify](PLAN.md) and [PLAN §9](PLAN.md#9-decisions-and-scope-chang
 | D13 | Route explanation is template text from the cost terms; the advisory line and disclaimers stay |
 | D14 | The `pre-simplify` tag keeps the removed code |
 | D16 | QR pairing is the pilot's way in; demo aircraft are flown by the simulator one-way; one physical unit |
-| D17 | Ops shows every pairable aircraft's QR and can rotate its code |
+| D17 | Ops is one page: every pairable aircraft's QR (show, print, rotate its code) and a Simulation panel (scenario, Restart) |
 | D18 | `/` is a landing page: Pilot or Ops |
 | D19 | The new database starts empty on the server; the old data is not migrated |
 

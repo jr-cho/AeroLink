@@ -30,7 +30,7 @@ migrated, and the physical unit is re-provisioned in step 9. All commands run on
 8. **Smoke checks.**
    - `curl -s https://aerolink.jr-cho.com/healthz` answers with `ok` true.
    - `curl -s https://aerolink.jr-cho.com/readyz` shows `"ready": true`, `"forecaster": "aerolink-gbm"` and both `Admin` and `Judge` under `ops_users_configured`.
-   - In a browser: the landing page loads, **Ops** asks for a login, and `Judge` (or `Admin`) gets in after the disclaimer. `/ops` shows aircraft moving, and `/ops/aircraft` shows a QR code per demo aircraft.
+   - In a browser: the landing page loads, **Ops** asks for a login, and `Judge` (or `Admin`) gets in after the disclaimer. `/ops` shows a QR code per demo aircraft and a Simulation panel.
    - Scan a demo QR with a real phone: see [Real-phone check](#real-phone-check).
 9. **Re-provision the physical unit.** `docker compose exec backend python -m aerolink.service.devices provision <unit id> --callsign <CALLSIGN>`.
    It prints a new pairing code and a new **device token** once (save them). Copy the label out with
@@ -51,14 +51,14 @@ then `scripts/phone-https.sh start` (it changes the machine's `tailscale serve` 
 The phone must be on the same tailnet.
 
 1. Start the demo scenario fresh (so every demo aircraft is at its home pad): on the laptop run `scripts/demo.sh`, or in Ops use
-   **Simulation scenario, Restart**. Wait about 10 seconds: choosing a route answers an error until the scripted traffic is ready.
+   the Simulation panel's **Restart**. Wait about 10 seconds: choosing a route answers an error until the scripted traffic is ready.
    Log in to Ops on a laptop as `Judge`.
-2. On the laptop open `/ops/aircraft` and show `demo-01`'s QR with **Show full screen**.
+2. On the laptop open `/ops` and show `demo-01`'s QR with **Show full screen**.
 3. With the phone's camera scan it. The link `/device/demo-01?code=...` opens, shows "Connecting to demo-01...", then the Pilot
    dashboard with the callsign `DEMO01` in the header and the disclaimer; the code is not left in the address bar.
 4. Tap **I understand**, pick a destination, **Find routes**, compare the options, **Use this route**. The aircraft moves on the map, and after landing the result card appears.
 5. Also try the landing page, **Pilot**, with the in-app scanner (`/pilot/pair`), and typing the code by hand.
-6. To check sign-out: on `/ops/aircraft` choose **Rotate code** for that aircraft. Within a few seconds the phone returns to the landing page with a message.
+6. To check sign-out: on `/ops` choose **Rotate code** for that aircraft. Within a few seconds the phone returns to the landing page with a message.
 
 ## Backups
 

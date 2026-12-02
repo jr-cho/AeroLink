@@ -6,7 +6,7 @@ A pilot picks a destination before departure. AeroLink lists the candidate route
 
 > **Prototype · advisory only · not certified · not for flight · not ATC.** AeroLink recommends; it never approves, rejects, holds or controls a flight. The pilot in command decides, and real air traffic control stays by voice radio. It is a simulation-based engineering prototype, not an FAA-approved service, a surveillance system or a collision-avoidance system, and it is not affiliated with the FAA, FDOT or any airport. Commercial and military airspace are no-go constraints.
 
-> **For judges.** Open the site, choose **Ops**, and log in as `Judge`. The password is given out by the team in person and is **never written in this repository**. On `/ops/aircraft` every demo aircraft shows a QR code: scan one with a phone and the phone becomes that aircraft's pilot dashboard. The 6-minute demo script is in [docs/HACKATHON.md](docs/HACKATHON.md).
+> **For judges.** Open the site, choose **Ops**, and log in as `Judge`. The password is given out by the team in person and is **never written in this repository**. On `/ops` every demo aircraft shows a QR code: scan one with a phone and the phone becomes that aircraft's pilot dashboard. The 6-minute demo script is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
 | Document | Contents |
 |---|---|
@@ -51,7 +51,7 @@ Demo origin `ev-lal`, destination `ev-water-st` (scenario `demo_congestion`, see
 | View | Who | What |
 |---|---|---|
 | **Pilot** `/pilot` (paired by QR) | a pilot on a phone or tablet | "Where to?", route options with ETA window and predicted congestion, **Recommended** and **Shortest path** badges, a cost comparison (`T`, `P`, `λ`, `C`) with a plain-text explanation, "Use this route", the live flight, and after landing a result card: predicted against actual arrival, and how long the other route would have taken, clearly labelled as a simulation |
-| **Ops** `/ops` (login) | operations staff, judges | live aircraft, corridor traffic now, in 15 and in 30 minutes, flight results, prediction against actual, B0 against AI results, scenario restart; `/ops/aircraft` lists every pairable aircraft with its status, its QR code and a "rotate code" button |
+| **Ops** `/ops` (login) | operations staff, judges | one page: every pairable aircraft with its status, its QR code (show full screen, print label) and a "rotate code" button, plus a small Simulation panel (choose the scenario, **Restart**: every demo aircraft goes back to its home pad) |
 
 The landing page `/` has the two ways in. A pilot needs no account: scanning an aircraft's QR (`https://<site>/device/<id>?code=<code>`) or typing its code pairs the screen with that aircraft. Ops logs in with one of two fixed users, `Admin` or `Judge`. Both views show the advisory line above, and each asks for a one-time acknowledgement of the AI disclaimer.
 
@@ -67,7 +67,7 @@ scripts/basemap.sh                # Florida basemap into basemap/ (about 475 MB,
 docker compose up -d --build      # backend (API + simulator) and caddy (web app, TLS)
 ```
 
-`scripts/dev-setup.sh` generates `PAIRING_SECRET`, asks for each Ops password twice with hidden input, hashes it with the backend's own `scrypt` command and writes **only the hash** to `.env`. It never prints `.env` and never stores a password. Open https://localhost (accept the local certificate), choose **Ops**, and log in as `Admin` or `Judge`. `/ops/aircraft` shows the QR codes.
+`scripts/dev-setup.sh` generates `PAIRING_SECRET`, asks for each Ops password twice with hidden input, hashes it with the backend's own `scrypt` command and writes **only the hash** to `.env`. It never prints `.env` and never stores a password. Open https://localhost (accept the local certificate), choose **Ops**, and log in as `Admin` or `Judge`. `/ops` shows the QR codes.
 
 The compose stack runs the simulator inside the backend (scenario `SIM_SCENARIO`, default `demo_congestion`, at `SIM_SPEED`). `.env.example` documents every variable. To run on a real phone you need HTTPS for the camera: `scripts/phone-https.sh` (Tailscale) and [docs/DEPLOY.md](docs/DEPLOY.md).
 
@@ -80,7 +80,7 @@ scripts/demo.sh --down            # stop it
 scripts/demo.sh --check           # full end-to-end check (two browsers, steps 0 to 8, screenshots)
 ```
 
-The demo shows the honest outcome: the pilot pairs, requests the destination, sees the options and the cost terms with "AI agrees with shortest path", flies, watches the synthetic slowdown appear on Ops, and gets a result card that compares the flight with the next-best route (labelled simulated). `demo.sh` picks a simulator speed so that the flight lands in about 2.5 minutes (`--speed` overrides it), reads the demo origin, destination, aircraft and departure window from `backend/eval-results/demo-route.json`, asks for the Judge password at the terminal when it needs to restart the scenario, and never stores it. `--check` takes it from `E2E_OPS_PASSWORD` or asks. `scripts/e2e.sh` is the faster smoke test of the real stack (API, WebSockets, pairing, restart). The script for presenting is in [docs/HACKATHON.md](docs/HACKATHON.md).
+The demo shows the honest outcome: the pilot pairs, requests the destination, sees the options and the cost terms with "AI agrees with shortest path", flies, and gets a result card that compares the flight with the next-best route (labelled simulated). `demo.sh` picks a simulator speed so that the flight lands in about 2.5 minutes (`--speed` overrides it), reads the demo origin, destination, aircraft and departure window from `backend/eval-results/demo-route.json`, asks for the Judge password at the terminal when it needs to restart the scenario, and never stores it. `--check` takes it from `E2E_OPS_PASSWORD` or asks. `scripts/e2e.sh` is the faster smoke test of the real stack (API, WebSockets, pairing, restart). The script for presenting is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
 ## Physical unit
 
