@@ -1,0 +1,52 @@
+# AeroLink: the whole system with one command (two services: backend and caddy).
+#   scripts/dev-setup.sh      # creates .env (pairing secret, Ops password hashes)
+#   scripts/basemap.sh        # one-time basemap download into basemap/ (not baked into any image)
+#   docker compose up -d --build
+# Images are named ${IMAGE_REGISTRY:-local}/aerolink-<name>:${IMAGE_TAG:-dev}: `up --build` builds them locally.
+# On a server, set IMAGE_REGISTRY/IMAGE_TAG (the CI pushes them to GHCR and optionally Artifact Registry) and
+# `docker compose pull`. The web page is baked into the caddy image (caddy/Dockerfile); see
+# compose.override.example.yaml for dev.
+# The simulator runs inside the backend process, so there is no separate sim service.
+name: aerolink
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: ${IMAGE_REGISTRY:-local}/aerolink-backend:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    env_file: ${AEROLINK_ENV_FILE:-.env}  # point AEROLINK_ENV_FILE at another file to test without touching .env
+    environment:  # container-side overrides of .env
+      DATABASE_URL: sqlite+aiosqlite:////app/backend/data/aerolink.db
+    ports:
+      - "127.0.0.1:8000:8000"  # direct API access from the host (debugging); public traffic goes via caddy
+    volumes:
+      - aerolink-data:/app/backend/data  # the SQLite file (DATABASE_URL above)
+    healthcheck:  # same probe as the image's HEALTHCHECK, stated here so compose's service_healthy is explicit
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz').status == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 60s  # measured start-up to /readyz is about 7 s (migration + model load)
+
+  caddy:
+    build:  # web page built in a node stage and baked in at /srv/web
+      context: .
+      dockerfile: caddy/Dockerfile
+    image: ${IMAGE_REGISTRY:-local}/aerolink-caddy:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      AEROLINK_DOMAIN: ${AEROLINK_DOMAIN:-localhost}
+    volumes:
+      - ./basemap:/srv/basemap:ro
+      - caddy-data:/data
+    depends_on:
+      backend: { condition: service_healthy }
+
+volumes:
+  aerolink-data:
+  caddy-data:

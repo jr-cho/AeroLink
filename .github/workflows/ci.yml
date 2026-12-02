@@ -1,0 +1,121 @@
+# Sources:
+# - uv setup action (inputs, caching, `uv sync` / `uv run`):
+#     https://github.com/astral-sh/setup-uv
+# - Checkout action:
+#     https://github.com/actions/checkout
+# - Workflow syntax (on, concurrency, defaults.run.working-directory, jobs):
+#     https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Cancel an older run on the same branch when a new commit arrives.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          working-directory: backend        # finds pyproject.toml and .python-version here
+          enable-cache: true
+          cache-dependency-glob: uv.lock    # relative to working-directory above
+
+      - name: Install dependencies
+        run: uv sync --locked               # fails if uv.lock is out of date
+
+      - name: Lint
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+
+      - name: Install libgomp1 (LightGBM's OpenMP runtime)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgomp1
+
+      # The whole suite, including tests/test_ai_demo_gate.py.
+      - name: Run tests
+        run: uv run pytest
+
+      - name: Type-check
+        run: uv run ty check
+
+      # B0 vs AI on every committed scenario, into a temp folder (the repo's eval-results/ is not touched).
+      - name: Run prediction evaluation (B0 vs AI)
+        run: |
+          out="$RUNNER_TEMP/eval"
+          uv run python -m aerolink.eval.harness \
+            --network ../airspace/central-fl-v1.geojson \
+            --scenarios scenarios \
+            --configs B0 AI \
+            --output-dir "$out"
+          test -f "$out/eval.json"
+          python - "$out/eval.json" <<'PY'
+          import json, pathlib, sys
+          data = json.load(open(sys.argv[1]))
+          committed = {p.stem for p in pathlib.Path("scenarios").glob("*.yaml")}
+          by_scenario = {s["scenario"]: set(s["configs"]) for s in data["scenarios"]}
+          missing = {n for n in committed if not {"B0", "AI"} <= by_scenario.get(n, set())}
+          assert not missing, f"scenarios without a B0 row and an AI row: {sorted(missing)}"
+          print(f"eval OK: {len(committed)} scenarios x B0, AI")
+          PY
+
+  web:
+    name: Web (TypeScript)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # https://github.com/actions/setup-node
+      - name: Install Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci                         # fails if package-lock.json is out of date
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Install the Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Playwright tests (mocked API)
+        run: npm run test:e2e
+
+  compose:
+    name: Compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      # Lints compose.yaml against .env.example. Nothing is started. The compose file needs no other variables.
+      - name: docker compose config
+        run: |
+          cp .env.example .env
+          docker compose config -q

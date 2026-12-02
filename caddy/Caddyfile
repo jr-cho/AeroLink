@@ -1,0 +1,42 @@
+# Caddy: HTTPS, web page, basemap, /api and /ws to the backend. No basic auth: the backend
+# enforces Ops sessions, pilot sessions and device tokens on every request.
+# AEROLINK_DOMAIN:
+#   localhost        locally trusted cert (default)
+#   example.org      Let's Encrypt
+#   :80              plain HTTP, for `tailscale serve` to terminate TLS in front (scripts/phone-https.sh)
+{$AEROLINK_DOMAIN} {
+	encode zstd gzip
+
+	# Liveness and readiness (open endpoints; no secrets in the response).
+	handle /healthz {
+		reverse_proxy backend:8000
+	}
+	handle /readyz {
+		reverse_proxy backend:8000
+	}
+
+	# REST API and the WebSockets (/ws/live, /ws/pilot); reverse_proxy upgrades WebSocket connections itself.
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+	handle /ws/* {
+		reverse_proxy backend:8000
+	}
+
+	# Self-hosted basemap (PMTiles + glyphs + sprites). file_server answers the Range requests the
+	# pmtiles protocol sends; .pbf is not in Go's built-in type table, so set it explicitly.
+	handle /basemap/* {
+		root * /srv
+		@pbf path *.pbf
+		header @pbf Content-Type application/x-protobuf
+		header Cache-Control "public, max-age=86400"
+		file_server
+	}
+
+	# The built React app; /login, /device/<id> and any other client-side route fall back to index.html.
+	handle {
+		root * /srv/web
+		try_files {path} /index.html
+		file_server
+	}
+}
