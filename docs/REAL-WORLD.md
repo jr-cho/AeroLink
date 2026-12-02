@@ -28,12 +28,12 @@ Florida DOT is listed as a lead participant in the FAA's eVTOL Integration Pilot
 
 ### Phase 0: Demo (now)
 
-Clearly labelled simulation and replay.
+Clearly labeled simulation and replay.
 
 - Persistent on-screen notice: "Prototype, not certified, not for flight, not ATC".
 - Operations wording on the dashboard ("AeroLink Ops"), not "ATC"; no screen offers a clearance, an approval or a reroute.
 - The AI disclaimer says that the AI predicts traffic and suggests routes, can be wrong or out of date, and that a recommendation is not a clearance; it is acknowledged once per Ops session and once per paired pilot screen.
-- Modelled sites are labelled as modelled, and the project states it is not affiliated with the FAA, FDOT or any airport.
+- Modeled sites are labeled as modeled, and the project states it is not affiliated with the FAA, FDOT or any airport.
 - OpenStreetMap and adsb.lol (ODbL) credit in the README; code is MIT, data derived from adsb.lol stays under ODbL 1.0. The app footer on every screen also shows "Map: OpenStreetMap · Protomaps" (confirmed in a real-stack screenshot of the Ops login, Ops and pilot screens, 2026-11-30).
 
 These labels were updated to match the research review's recommended fixes before outside viewers see the demo.
@@ -50,7 +50,7 @@ Would need:
 - **Site status (Florida).** Per-site status fields. Under s. 330.30(2)(a), an airport owner needs a public airport license, private airport registration or temporary registration before aircraft operate to or from it. Vertiports and heliports fall under the airport definition in s. 330.27(3). Hospital pads are not within the s. 330.30(3)(d) helistop exemption, and air-ambulance private airports need a certificate (existing ones by July 1, 2030). Each site's actual status is **UNVERIFIED** and must come from the owner or FDOT. The "medical" flag would need verification that an operator is licensed before it gives anyone priority.
 - **Privacy.** A privacy notice, retention period and deletion path; a stated approach to the FAA's LADD and ADS-B privacy (PIA) programmes; tamper-evident acknowledgement records; rotatable pairing codes; removal or hashing of aircraft identifiers in public data. Which remaining Florida Digital Bill of Rights duties apply is **UNVERIFIED**.
 - **Hardware.** Portable first (a screenless unit that is not installed in the aircraft), with FCC marking and an authorized GNSS module. The demo unit uses Wi-Fi and a GPS module; the link for later units is still to be decided (one option is an unlicensed ISM-band mesh radio via a ground gateway). Whether the unit's use in the air is acceptable under Part 15 and 14 CFR 91.21 (portable electronic devices) is **UNVERIFIED and pending counsel**. In Phase 1 the unit would stay on the ground or be tested with explicit permission.
-- **Data licences.** ODbL share-alike and attribution compliance (a public map made from a derived database can trigger it). Commercial use of adsb.lol's free tier is **UNVERIFIED**; a written answer from adsb.lol, or a licensed data source, would be needed.
+- **Data licenses.** ODbL share-alike and attribution compliance (a public map made from a derived database can trigger it). Commercial use of adsb.lol's free tier is **UNVERIFIED**; a written answer from adsb.lol, or a licensed data source, would be needed.
 - **Engineering.** A written safety case (hazards, failure modes, what happens when data is stale or the link is down); independent validation of the ETA model on real flights, not only replay; a cybersecurity review of the uplink, accounts and device pairing; terms of use and a liability review.
 
 ### Phase 2: Advisory use in real flights under an operator's program
@@ -89,7 +89,7 @@ These are unresolved. Nothing here should be relied on until confirmed.
 7. Whether Chapter 14-60 F.A.C. has been amended to cover vertiports: **UNVERIFIED**.
 8. Which Florida Digital Bill of Rights duties beyond ss. 501.703 and 501.715 reach a small company: **UNVERIFIED**.
 9. Whether adsb.lol's free tier allows commercial use: **UNVERIFIED**.
-10. Each target site's state licence, registration or certificate status, and FAA approval status of any planned vertiport: **UNVERIFIED**.
+10. Each target site's state license, registration or certificate status, and FAA approval status of any planned vertiport: **UNVERIFIED**.
 11. Whether a newer revision of AC 20-173 exists: **UNVERIFIED**.
 
 ## 4. Disclaimer

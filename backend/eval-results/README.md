@@ -2,7 +2,7 @@
 
 Every number quoted in the README, `docs/ARCHITECTURE.md` and `docs/HACKATHON.md` comes from a file in this directory. The files are written by the commands below, run from `backend/`. Results are reported as measured: no parameter is tuned to favour AeroLink, and where the AI does not help the files say so.
 
-**All scenarios are simulated.** `demo_congestion` contains a **synthetic, labelled** corridor slowdown that the route engine is not told about (the AI has to infer it from the aircraft it observes). The other scenarios have none, and there the AI is expected to agree with shortest path.
+**All scenarios are simulated.** `demo_congestion` contains a **synthetic, labeled** corridor slowdown that the route engine is not told about (the AI has to infer it from the aircraft it observes). The other scenarios have none, and there the AI is expected to agree with shortest path.
 
 On macOS set `OMP_NUM_THREADS=1` for anything that loads the model.
 

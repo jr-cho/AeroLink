@@ -31,7 +31,7 @@ where `T` is the predicted travel time (cruise plus predicted pad and junction w
 
 ## Results
 
-All scenarios are **simulated**. On the real corridor network every alternative route is longer than the shortest by more than normal simulated congestion costs, so on ordinary scenarios the AI correctly agrees with shortest path ([PLAN §9](docs/PLAN.md#9-decisions-and-scope-changes-2026-11-30)). The demo scenario `demo_congestion` adds a **synthetic, labelled** slowdown on one corridor that the route engine is not told about; the AI has to infer it from the slow aircraft it observes. Per-scenario results, including where the AI does not help, are in [`backend/eval-results/eval.md`](backend/eval-results/eval.md) (machine-readable: `eval.json`).
+All scenarios are **simulated**. On the real corridor network every alternative route is longer than the shortest by more than normal simulated congestion costs, so on ordinary scenarios the AI correctly agrees with shortest path ([PLAN §9](docs/PLAN.md#9-decisions-and-scope-changes-2026-11-30)). The demo scenario `demo_congestion` adds a **synthetic, labeled** slowdown on one corridor that the route engine is not told about; the AI has to infer it from the slow aircraft it observes. Per-scenario results, including where the AI does not help, are in [`backend/eval-results/eval.md`](backend/eval-results/eval.md) (machine-readable: `eval.json`).
 
 | Measurement (harness, `backend/eval-results/eval.md`) | B0 mean / p95 (s) | AI mean / p95 (s) | AI minus B0 (s) |
 |---|---|---|---|
@@ -50,7 +50,7 @@ Demo origin `ev-lal`, destination `ev-water-st` (scenario `demo_congestion`, see
 
 | View | Who | What |
 |---|---|---|
-| **Pilot** `/pilot` (paired by QR) | a pilot on a phone or tablet | "Where to?", route options with ETA window and predicted congestion, **Recommended** and **Shortest path** badges, a cost comparison (`T`, `P`, `λ`, `C`) with a plain-text explanation, "Use this route", the live flight, and after landing a result card: predicted against actual arrival, and how long the other route would have taken, clearly labelled as a simulation |
+| **Pilot** `/pilot` (paired by QR) | a pilot on a phone or tablet | "Where to?", route options with ETA window and predicted congestion, **Recommended** and **Shortest path** badges, a cost comparison (`T`, `P`, `λ`, `C`) with a plain-text explanation, "Use this route", the live flight, and after landing a result card: predicted against actual arrival, and how long the other route would have taken, clearly labeled as a simulation |
 | **Ops** `/ops` (login) | operations staff, judges | one page: every pairable aircraft with its status, its QR code (show full screen, print label) and a "rotate code" button, plus a small Simulation panel (choose the scenario, **Restart**: every demo aircraft goes back to its home pad) |
 
 The landing page `/` has the two ways in. A pilot needs no account: scanning an aircraft's QR (`https://<site>/device/<id>?code=<code>`) or typing its code pairs the screen with that aircraft. Ops logs in with one of two fixed users, `Admin` or `Judge`. Both views show the advisory line above, and each asks for a one-time acknowledgement of the AI disclaimer.
@@ -80,7 +80,7 @@ scripts/demo.sh --down            # stop it
 scripts/demo.sh --check           # full end-to-end check (two browsers, steps 0 to 8, screenshots)
 ```
 
-The demo shows the honest outcome: the pilot pairs, requests the destination, sees the options and the cost terms with "AI agrees with shortest path", flies, and gets a result card that compares the flight with the next-best route (labelled simulated). `demo.sh` picks a simulator speed so that the flight lands in about 2.5 minutes (`--speed` overrides it), reads the demo origin, destination, aircraft and departure window from `backend/eval-results/demo-route.json`, asks for the Judge password at the terminal when it needs to restart the scenario, and never stores it. `--check` takes it from `E2E_OPS_PASSWORD` or asks. `scripts/e2e.sh` is the faster smoke test of the real stack (API, WebSockets, pairing, restart). The script for presenting is in [docs/HACKATHON.md](docs/HACKATHON.md).
+The demo shows the honest outcome: the pilot pairs, requests the destination, sees the options and the cost terms with "AI agrees with shortest path", flies, and gets a result card that compares the flight with the next-best route (labeled simulated). `demo.sh` picks a simulator speed so that the flight lands in about 2.5 minutes (`--speed` overrides it), reads the demo origin, destination, aircraft and departure window from `backend/eval-results/demo-route.json`, asks for the Judge password at the terminal when it needs to restart the scenario, and never stores it. `--check` takes it from `E2E_OPS_PASSWORD` or asks. `scripts/e2e.sh` is the faster smoke test of the real stack (API, WebSockets, pairing, restart). The script for presenting is in [docs/HACKATHON.md](docs/HACKATHON.md).
 
 ## Physical unit
 
@@ -138,8 +138,8 @@ aerolink/
 
 ## Known limitations
 
-- **No route advantage was shown.** The AI equals shortest path in all nine scenarios, including `demo_congestion` with its labelled slowdown: on this network a detour never paid off, so the AI never recommended one. What it improves is arrival-time prediction (ETA error against the `cv` baseline). The scenario, route and checks stay in place for a network with real alternatives.
-- **Everything is simulated.** Traffic, slowdowns, demand and the demo flights are synthetic and labelled. Real helicopter and light-aircraft tracks (adsb.lol) are used offline for training and validation only.
+- **No route advantage was shown.** The AI equals shortest path in all nine scenarios, including `demo_congestion` with its labeled slowdown: on this network a detour never paid off, so the AI never recommended one. What it improves is arrival-time prediction (ETA error against the `cv` baseline). The scenario, route and checks stay in place for a network with real alternatives.
+- **Everything is simulated.** Traffic, slowdowns, demand and the demo flights are synthetic and labeled. Real helicopter and light-aircraft tracks (adsb.lol) are used offline for training and validation only.
 - **Demo flights are one-way.** The scripted traffic never reacts to a demo aircraft, so a demo flight can come closer to scripted aircraft than the simulator's pilots would allow; the demo route and window are chosen from a scan for such cases.
 - **Single instance.** One backend process with an in-process simulator and one SQLite file. Ops login sessions are in memory, so a backend restart signs Ops out (paired pilot screens are stored in SQLite).
 - **Not built (post-MVP):** load and soak testing, extra security headers, dependency audits, coverage floors, fuzzing and container resource tuning (the scope freeze in [PLAN §9](docs/PLAN.md#9-decisions-and-scope-changes-2026-11-30)); ARM images; a flight-grade safety case ([docs/REAL-WORLD.md](docs/REAL-WORLD.md)).

@@ -54,7 +54,7 @@ Without prediction a navigation app can only rank routes by distance and current
 
 ### How we prove it
 
-`backend/eval-results/eval.md` compares **shortest path (B0)** with **AeroLink AI** on every simulated scenario, with the PLAN M8 metrics and a repeatability check. The demo scenario `demo_congestion` contains a **synthetic, labelled slowdown on one corridor that the route engine is not told about**; the AI sees it only through the speed of the aircraft it observes. Result: the AI agrees with shortest path on every scenario, the demo included, and the results say so.
+`backend/eval-results/eval.md` compares **shortest path (B0)** with **AeroLink AI** on every simulated scenario, with the PLAN M8 metrics and a repeatability check. The demo scenario `demo_congestion` contains a **synthetic, labeled slowdown on one corridor that the route engine is not told about**; the AI sees it only through the speed of the aircraft it observes. Result: the AI agrees with shortest path on every scenario, the demo included, and the results say so.
 
 On the demo scenario B0 and AI both have a door-to-door mean of 2,489.5 s and a p95 of 2,782 s (AI minus B0 +0.0 s, `eval.md`). Departure window and margin: none, because `demo-route.json` has `window_s` null (no window: the AI never recommends the detour; 0 of 120 sampled departures). The recommendation differs from shortest path on 0 of 10 demo trips and in 0 trips in every other scenario (`eval.md`). After the retrain (`aerolink-gbm.json`), in-flight ETA mean error is 62.4 s against 119.8 s for `cv` and departure ETA mean error is 139.4 s against 190.3 s for `cv`; p10 to p90 coverage is 0.73 in flight and 0.74 at departure, both below the 0.80 target.
 
@@ -74,13 +74,13 @@ On the demo scenario B0 and AI both have a door-to-door mean of 2,489.5 s and a 
 
 Preparation (not timed): `scripts/demo.sh` starts the stack, restarts the scenario so every demo aircraft is at its home pad, and prints the URLs, the demo route, the simulator speed (about 18, chosen so the flight lasts about 2.5 minutes; `--speed` changes it) and the expected landing time. Wait about 10 seconds, then log in to Ops as `Judge` on the projector (the Aircraft page `/ops` opens). Have a phone ready. The B0 against AI numbers are read from `backend/eval-results/eval.md`, not from an Ops panel.
 
-**The honest story:** on this network a detour never paid off, so the AI agrees with shortest path (B0 equals AI in all nine scenarios). The demo scenario has a **synthetic, labelled** slowdown on the corridor of the shortest route that the route engine is not told about. What the demo shows is what the AI does deliver: a predicted arrival time and congestion that you can compare with what really happens, a slowdown that becomes visible from live traffic, and routing that is never worse.
+**The honest story:** on this network a detour never paid off, so the AI agrees with shortest path (B0 equals AI in all nine scenarios). The demo scenario has a **synthetic, labeled** slowdown on the corridor of the shortest route that the route engine is not told about. What the demo shows is what the AI does deliver: a predicted arrival time and congestion that you can compare with what really happens, a slowdown that becomes visible from live traffic, and routing that is never worse.
 
 1. **Two ways in (0:30).** The landing page: Pilot and Ops. Log in to Ops as `Judge`; the AI disclaimer and the persistent line "Prototype · advisory only · not certified · not for flight · not ATC". Ops is only the QR page and the Simulation panel; the demo is the pilot's.
 2. **A pilot gets into an aircraft (1:00).** On `/ops`, show `demo-01`'s QR full screen. (Before a take, the Simulation panel's **Restart** sends every demo aircraft back to its home pad.) Scan it with the phone: the phone opens, acknowledges the one-time disclaimer, and becomes the pilot dashboard for that aircraft, with its callsign and no account.
 3. **Where to? (1:00).** The pilot picks the demo destination (`ev-lal` to `ev-water-st`, `demo-route.json`). The options appear with ETA windows and predicted congestion; "Why this route" shows `T`, `P`, `λ` and `C` and the plain-text explanation, and the screen says "AI agrees with shortest path". Say why: the alternatives are longer (`eval.md`), so the AI stays on the shortest route.
 4. **Fly it (about 2:30, the landing time `demo.sh` printed).** **Use this route.** The aircraft takes off in the simulator and flies; show it moving on the phone's map. The pilot's live ETA moves later than the prediction as the hidden slowdown takes effect.
-5. **The result (1:00).** The aircraft lands and the pilot's result card shows predicted against actual arrival, and how long the **next-best route** would have taken in the simulation (labelled simulated; the card states a fact and does not credit the AI). Read out from `backend/eval-results/eval.md` (the honest NO-WIN result, no AI route advantage on the demo): B0 and AI are equal, 2,489.5 s mean door-to-door for both (`eval.md`); the AI's value is ETA accuracy (62.4 s against 119.8 s mean error, `aerolink-gbm.json`).
+5. **The result (1:00).** The aircraft lands and the pilot's result card shows predicted against actual arrival, and how long the **next-best route** would have taken in the simulation (labeled simulated; the card states a fact and does not credit the AI). Read out from `backend/eval-results/eval.md` (the honest NO-WIN result, no AI route advantage on the demo): B0 and AI are equal, 2,489.5 s mean door-to-door for both (`eval.md`); the AI's value is ETA accuracy (62.4 s against 119.8 s mean error, `aerolink-gbm.json`).
 6. **Sign-out (0:30).** On `/ops` choose **Rotate code**: the phone is sent back to the landing page.
 
 Total: about 6.5 minutes with the flight at the default speed.
@@ -115,7 +115,7 @@ No. AeroLink routes only low-altitude AAM flights. Commercial and military airsp
 Shortest path ignores traffic that is about to build. That is the B0 baseline in the evaluation. On the demo scenario B0 and AI are equal: 2,489.5 s mean door-to-door for both (`eval.md`). The AI does not help on any scenario here: it agrees with shortest path on all nine, the demo included (`eval.md`: better 0, equal 9, worse 0). On the other eight the alternatives are 236 s to 1,391 s longer than the shortest route (`eval.md`), so agreeing is correct there. Its measured value is better ETA predictions: in-flight mean ETA error 62.4 s against 119.8 s for `cv` (`aerolink-gbm.json`).
 
 **Is the demo rigged?**
-The demo scenario adds a **synthetic slowdown, labelled as such**, on one corridor, which the route engine is not told about. We say so on screen and in the results, and we do not claim a route win: the AI agrees with shortest path everywhere, the demo included.
+The demo scenario adds a **synthetic slowdown, labeled as such**, on one corridor, which the route engine is not told about. We say so on screen and in the results, and we do not claim a route win: the AI agrees with shortest path everywhere, the demo included.
 
 **What if the model fails?**
 The service falls back to a constant-velocity forecaster (`cv`), responses carry `degraded: true`, and both views show a badge "Prediction model unavailable: ranking uses a simple baseline". Routes are still valid corridor paths.
@@ -130,7 +130,7 @@ Only the way FDOT's plan allows. Corridors avoid controlled airspace when possib
 Commercial eVTOL operations have not started in Florida. Simulation provides ground truth and repeatable scenarios. Real helicopter and light-aircraft tracks over Central Florida are used offline to train and validate the model.
 
 **Where did the landing sites come from?**
-eVTOL sites come from FDOT's Phase 1A plan; Water Street and Parramore are modelled sites until FDOT names its own.
+eVTOL sites come from FDOT's Phase 1A plan; Water Street and Parramore are modeled sites until FDOT names its own.
 
 **Is there hardware?**
 A physical unit (an ESP32 with a GNSS receiver) can be registered as a pairable aircraft and send its position to the same endpoint the simulator uses (`POST /api/telemetry`, see [contracts/README.md](../contracts/README.md#the-physical-units-telemetry-request)). Its firmware is not in this repository; the software runs without it.

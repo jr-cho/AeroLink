@@ -18,7 +18,7 @@ text; the screens get it from `GET /api/disclaimer`.
 | `live-snapshot` | `WS /ws/live` (Ops) | `live-snapshot` |
 | `pilot-snapshot` | `WS /ws/pilot` (one paired aircraft) | `pilot-snapshot` |
 
-Shared definitions (`common.schema.json`): ids, timestamps (RFC 3339, UTC), `lat`/`lon` in degrees, `alt_m` in metres
+Shared definitions (`common.schema.json`): ids, timestamps (RFC 3339, UTC), `lat`/`lon` in degrees, `alt_m` in meters
 above mean sea level, `heading_deg` in degrees clockwise from true north (0 to under 360), the `forecaster`
 (`aerolink-gbm` | `cv`), the route `method` (`shortest` | `aerolink`) and the pieces below.
 

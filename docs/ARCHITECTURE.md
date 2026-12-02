@@ -106,7 +106,7 @@ Coverage is below the 0.80 target in every row except in flight without a slowdo
 
 ## 7. The corridor network
 
-`airspace/central-fl-v1.geojson` is built offline (`python -m aerolink.airspace.build_network`) from `airspace/network.yaml` (sites and waypoints), FDOT highway centerlines and FAA constraint volumes; the service only loads the committed file (88 features: 43 nodes, 17 corridors, 28 connectors). Corridors sit in a 1,000 to 3,000 ft band. Six eVTOL sites are destinations: Water Street (downtown Tampa, a modelled site), Parramore (downtown Orlando, a modelled site), Orlando Executive, Lakeland Linder, Sebring Regional and SunTrax. Class D airspace is crossed only with ATC coordination, Class B only on designated routes into downtown Tampa and Orlando, and restricted and military airspace never. This is a modelling choice; it does not establish flight safety or regulatory validity.
+`airspace/central-fl-v1.geojson` is built offline (`python -m aerolink.airspace.build_network`) from `airspace/network.yaml` (sites and waypoints), FDOT highway centerlines and FAA constraint volumes; the service only loads the committed file (88 features: 43 nodes, 17 corridors, 28 connectors). Corridors sit in a 1,000 to 3,000 ft band. Six eVTOL sites are destinations: Water Street (downtown Tampa, a modeled site), Parramore (downtown Orlando, a modeled site), Orlando Executive, Lakeland Linder, Sebring Regional and SunTrax. Class D airspace is crossed only with ATC coordination, Class B only on designated routes into downtown Tampa and Orlando, and restricted and military airspace never. This is a modelling choice; it does not establish flight safety or regulatory validity.
 
 ## 8. The simulator
 
@@ -114,7 +114,7 @@ Coverage is below the 0.80 target in every row except in flight without a slowdo
 
 - **In process.** The service runs the simulator as a background task that feeds the same ingest as `POST /api/telemetry` (`SIM_ENABLED`, `SIM_SCENARIO`, `SIM_SPEED`). Measured against a separate process posting over HTTP, in-process was not worse, so it stayed (PLAN-Simplify D10).
 - **Demo aircraft.** `demo_aircraft: {site: count}` in a scenario parks extra aircraft (`demo-01`, ...) on their own stands; the scripted traffic is byte-identical with or without them. When a paired pilot chooses a route, `sim/demo_flight.py` flies that aircraft one-way through the simulator's own pilot, physics, pad and separation code against the recorded scripted traffic, plus a second flight on the alternative route (for the result card). The scripted traffic never reacts to the demo aircraft, so the scenario stays repeatable; the cost is that scripted aircraft can pass through a position the demo aircraft occupies (counted as `DemoFlight.losses`). A simulation that raises or takes over 10 seconds gives `503 demo_flight_unavailable` and the aircraft stays idle.
-- **Slowdowns.** `Scenario.corridor_slowdowns` multiplies aircraft speed on listed corridor edges for a time range. The simulator's physics reads it; the route engine and model never do. It is how the demo scenario creates a developing delay (synthetic, labelled in the scenario file).
+- **Slowdowns.** `Scenario.corridor_slowdowns` multiplies aircraft speed on listed corridor edges for a time range. The simulator's physics reads it; the route engine and model never do. It is how the demo scenario creates a developing delay (synthetic, labeled in the scenario file).
 - **Replay.** `python -m aerolink.sim.post --url <site> --scenario <name> --speed <n>` posts a scenario's telemetry to `/api/telemetry`, as a hardware stand-in.
 
 ## 9. Evaluation
@@ -180,8 +180,8 @@ From [PLAN-Simplify](PLAN.md) and [PLAN §9](PLAN.md#9-decisions-and-scope-chang
 
 ## 15. Limitations
 
-- The AI's advantage is shown on **one synthetic scenario**, with a labelled slowdown the route engine is not told about. On the other scenarios it agrees with shortest path. See [backend/eval-results/README.md](../backend/eval-results/README.md).
-- All traffic is simulated; real tracks are used offline only. The corridor network and sites are modelled (two sites are not yet named by FDOT). No weather, NOTAM or live airspace data.
+- The AI's advantage is shown on **one synthetic scenario**, with a labeled slowdown the route engine is not told about. On the other scenarios it agrees with shortest path. See [backend/eval-results/README.md](../backend/eval-results/README.md).
+- All traffic is simulated; real tracks are used offline only. The corridor network and sites are modeled (two sites are not yet named by FDOT). No weather, NOTAM or live airspace data.
 - A demo flight is one-way and the scripted traffic does not react to it.
 - One backend process, one SQLite file, an in-memory Ops session store (a restart signs Ops out). `realdata-e5.2.json` was not re-run after the final retrain.
 - Post-MVP, not built: the hardening items listed in section 13, ARM images, and everything in [REAL-WORLD.md](REAL-WORLD.md).
