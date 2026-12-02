@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aerolink.dev/schemas/reroute-decision.schema.json",
+  "title": "Reroute decision",
+  "description": "POST /api/flights/{flight_id}/reroute: the pilot accepts or declines an in-flight reroute offer.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "message_id",
+    "offer_id",
+    "decision"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "common.schema.json#/$defs/schema_version"
+    },
+    "message_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "offer_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "decision": {
+      "enum": [
+        "accept",
+        "decline"
+      ]
+    }
+  }
+}

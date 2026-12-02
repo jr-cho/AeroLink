@@ -108,5 +108,6 @@
       "level": "gridlock",
       "expected_aircraft": 0.1
     }
-  ]
+  ],
+  "reroute_offer": null
 }

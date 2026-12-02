@@ -414,9 +414,10 @@
                   "enum": [
                     "shortest",
                     "recommended",
-                    "next_best"
+                    "next_best",
+                    "original"
                   ],
-                  "description": "why this option was simulated: the shortest path (the chosen one was the recommended), the recommended option (the chosen one was the shortest), or the best other option (the chosen one was both)"
+                  "description": "why this option was simulated: the shortest path (the chosen one was the recommended), the recommended option (the chosen one was the shortest), or the best other option (the chosen one was both), or the route the pilot was flying before accepting an in-flight reroute (original)"
                 },
                 "is_recommended": {
                   "type": "boolean"
@@ -463,6 +464,87 @@
         }
       },
       "description": "After landing: the chosen flight against the same flight simulated on the other route."
+    },
+    "reroute_offer": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "In flight: a faster way to the same destination, found from the corridor speeds flown right now. The new route leaves the current one at switch_node (still ahead of the aircraft); path is the whole new route, origin to destination. Advisory: the pilot accepts or declines (reroute-decision).",
+      "required": [
+        "offer_id",
+        "flight_id",
+        "switch_node",
+        "path",
+        "waypoints",
+        "current_remaining_s",
+        "offered_remaining_s",
+        "saving_s",
+        "reason",
+        "explanation"
+      ],
+      "properties": {
+        "offer_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "flight_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "switch_node": {
+          "$ref": "#/$defs/node_id"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/node_id"
+          },
+          "minItems": 2
+        },
+        "waypoints": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "$ref": "common.schema.json#/$defs/lat"
+              },
+              {
+                "$ref": "common.schema.json#/$defs/lon"
+              },
+              {
+                "$ref": "common.schema.json#/$defs/alt_m"
+              }
+            ],
+            "items": false,
+            "minItems": 3
+          }
+        },
+        "current_remaining_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "predicted time to the destination on the current route, from now"
+        },
+        "offered_remaining_s": {
+          "type": "number",
+          "minimum": 0,
+          "description": "the same on the offered route"
+        },
+        "saving_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "current_remaining_s - offered_remaining_s"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "what makes the current route slow"
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        }
+      }
     }
   }
 }

@@ -3,6 +3,7 @@ import { LogOut, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { useDisclaimer } from "../disclaimer/DisclaimerProvider.tsx";
 import { TRAFFIC_COLOR, TRAFFIC_LABEL } from "../shared/colors.ts";
+import { fmtDuration } from "../shared/format.ts";
 import { AI_ERROR_S, BASELINE_ERROR_S } from "./aiFacts.ts";
 import type { Appearance } from "./night.ts";
 
@@ -97,7 +98,7 @@ export function AiSheet({ onClose }: { onClose: () => void }) {
       <div className="ai-block">
         <h3>How well it does</h3>
         <p data-testid="ai-accuracy">
-          Typical arrival error about 1 minute ({AI_ERROR_S} s), against 2 minutes ({BASELINE_ERROR_S} s) for a simple constant-speed estimate, on held-out simulated flights.
+          Typical arrival error about {fmtDuration(AI_ERROR_S)}, against {fmtDuration(BASELINE_ERROR_S)} for a simple constant-speed estimate, on held-out simulated flights.
         </p>
       </div>
       <div className="ai-block">

@@ -4,7 +4,7 @@
  */
 import { resolve } from "node:path";
 import type { Page, Route, WebSocketRoute } from "@playwright/test";
-import type { Flight, FlightResult, LiveAircraft, PilotSnapshot, RouteOption, RouteResponse, SegmentCongestion, TrafficLevel } from "../src/api/types.ts";
+import type { Flight, FlightResult, LiveAircraft, PilotSnapshot, RerouteOffer, RouteOption, RouteResponse, SegmentCongestion, TrafficLevel } from "../src/api/types.ts";
 import { NETWORK } from "./mock/backend.ts";
 import { DISCLAIMER, DISCLAIMER_VERSION, type Disclaimer, type PilotMe } from "./mock/shapes.ts";
 
@@ -97,18 +97,40 @@ export function routeResponse(req: { request_id: string; aircraft_id: string }, 
   };
 }
 
-export type ResultCase = "ai-vs-shortest" | "shortest-vs-ai" | "both-vs-next-best" | "none";
+export type ResultCase = "ai-vs-shortest" | "shortest-vs-ai" | "both-vs-next-best" | "after-reroute" | "none";
+
+export const OFFER_ID = "7d3f6c1e-2b4a-4c8e-9f10-3a5b6c7d8e90";
+
+/** An in-flight reroute offer for `flightId` (leaves PATH_AI at wp-lakeland): about 8 min sooner. `over` changes any field. */
+export function makeOffer(flightId: string, over: Partial<RerouteOffer> = {}): RerouteOffer {
+  const path = PATH_SHORTEST; // the flight the tests start is on PATH_AI, so this is a different route
+  return {
+    offer_id: OFFER_ID,
+    flight_id: flightId,
+    switch_node: "wp-lakeland",
+    path,
+    waypoints: path.map((n) => [coord.get(n)![1], coord.get(n)![0], 300] as [number, number, number]),
+    current_remaining_s: 1480,
+    offered_remaining_s: 1000,
+    saving_s: 480,
+    reason: "Plant City to I-4/I-75 ahead: aircraft are flying at 40% of normal speed.",
+    explanation: "A faster route via Bartow is available: about 8 min sooner.",
+    ...over,
+  };
+}
 
 /** `flight.result` in the final contract shape. `faster`: was the route flown the faster one. */
 export function resultFor(faster: boolean, kind: ResultCase = "ai-vs-shortest"): FlightResult {
   const flown = faster ? 1500 : 1620;
   const other = faster ? 1620 : 1500;
   const base = { predicted_arrival: iso(T0 + 1500_000), actual_arrival: iso(T0 + 1560_000), travel_time_s: flown };
-  const alt = (role: "shortest" | "recommended" | "next_best") => ({ role, is_recommended: role === "recommended", is_shortest: role === "shortest", travel_time_s: other, simulated: true as const });
+  const alt = (role: "shortest" | "recommended" | "next_best" | "original") => ({ role, is_recommended: role === "recommended", is_shortest: role === "shortest", travel_time_s: other, simulated: true as const });
   const both = { alternative_reason: null, difference_s: other - flown };
   switch (kind) {
     case "none":
       return { chosen: { is_recommended: true, is_shortest: false, ...base }, alternative: null, alternative_reason: "no other option can be flown on one charge", difference_s: null };
+    case "after-reroute":
+      return { chosen: { is_recommended: true, is_shortest: false, ...base }, alternative: alt("original"), ...both };
     case "shortest-vs-ai":
       return { chosen: { is_recommended: false, is_shortest: true, ...base }, alternative: alt("recommended"), ...both };
     case "both-vs-next-best":
@@ -152,6 +174,13 @@ export class PilotMock {
   routeFail: { status: number; body: Json | null } | null = null;
   flightFail: { status: number; body: Json } | null = null;
   endFail: { status: number; body: Json } | null = null;
+  /** The offer the snapshots carry (null: none). Accepting it clears it; declining leaves it (the screen must not show it again). */
+  offer: RerouteOffer | null = null;
+  /** Answer `POST /api/flights/{id}/reroute` with this error instead of working. */
+  rerouteFail: { status: number; body: Json } | null = null;
+  /** Milliseconds the reroute call waits before it answers (to see the busy state). */
+  rerouteDelay = 0;
+  reroutePosts: { flight_id: string; body: any }[] = [];
   /** When set, the next call to any pilot API answers 401 (the session ended mid-use). */
   expire = false;
   /** Milliseconds `POST /api/pair` waits before it answers (to see the "Connecting" state). */
@@ -193,7 +222,7 @@ export class PilotMock {
 
   snapshot(): PilotSnapshot {
     const f = this.flight;
-    return { schema_version: "5.0", server_time: iso(T0), aircraft: this.aircraft, flight: this.hideFlight ? null : f, nearby: [aircraftAt(...MIDPOINT("wp-lakeland", "wp-bartow"), "flying", "sim-p03", "SIMP03")], route_congestion: f && f.status !== "landed" ? f.option.segments : [] };
+    return { schema_version: "5.0", server_time: iso(T0), aircraft: this.aircraft, flight: this.hideFlight ? null : f, nearby: [aircraftAt(...MIDPOINT("wp-lakeland", "wp-bartow"), "flying", "sim-p03", "SIMP03")], route_congestion: f && f.status !== "landed" ? f.option.segments : [], reroute_offer: this.offer };
   }
 
   push(): void {
@@ -291,6 +320,21 @@ export class PilotMock {
       this.flight = null;
       this.aircraft = { ...this.aircraft, status: "idle", ...(this.kind === "demo" ? { lon: coord.get("ev-lal")![0], lat: coord.get("ev-lal")![1] } : {}) };
       return json(route, 200, ended);
+    }
+    const rr = /^\/api\/flights\/([^/]+)\/reroute$/.exec(path);
+    if (rr && method === "POST") {
+      const b = body();
+      this.reroutePosts.push({ flight_id: rr[1]!, body: b });
+      if (this.rerouteDelay) await new Promise((r) => setTimeout(r, this.rerouteDelay));
+      if (this.rerouteFail) return json(route, this.rerouteFail.status, this.rerouteFail.body);
+      if (!this.flight || this.flight.status !== "flying") return apiErr(409, "not_flying", "the flight is not flying");
+      if (!this.offer || this.offer.offer_id !== b.offer_id) return apiErr(409, "offer_expired", "that offer is no longer open");
+      if (b.decision === "accept") {
+        const o = this.offer;
+        this.flight = { ...this.flight, option: { ...this.flight.option, path: o.path, waypoints: o.waypoints, segments: segmentsFor(o.path, ["low"]) } };
+        this.offer = null;
+      }
+      return json(route, 200, this.flight);
     }
     const one = /^\/api\/flights\/([^/]+)$/.exec(path);
     if (one && method === "GET") return this.flight ? json(route, 200, this.flight) : apiErr(404, "unknown_flight", "no such flight");

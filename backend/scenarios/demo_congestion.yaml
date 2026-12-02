@@ -18,8 +18,13 @@
 # directions fly the two levels of the band). The scenario is two hours long and quiet after the shuttles are
 # away, so a one-way demo flight that starts late never meets the start of the loop.
 #
-# DEMO O/D: ev-lal to ev-water-st. Three idle demo aircraft (demo_aircraft: demo-01 at ev-lal, demo-02 and demo-03 at
-# ev-orl) stay parked: the scripted simulation never dispatches them. Start 07:30 local, calm wind.
+# DEMO O/D: ev-lal to ev-water-st. Four idle demo aircraft (demo_aircraft: demo-01 at ev-lal, demo-02 and demo-03 at
+# ev-orl, demo-04 at ev-suntrax) stay parked: the scripted simulation never dispatches them. Start 07:30 local, calm wind.
+#
+# IN-FLIGHT REROUTE DEMO: demo-04 flies ev-suntrax to ev-water-st on the shortest path (the pilot picks "Shortest
+# path"). Once the slow I-4 corridor has been observed (about 2 minutes of wall time after a restart at the default
+# speed) the pilot screen offers the faster route via Bartow, leaving at wp-lakeland about 466 s of cruise after
+# departure. ev-orl to ev-water-st does not fit one charge. Adding demo-04 leaves the scripted run identical.
 name: demo_congestion
 seed: 61
 start_time: "2026-11-24T07:30:00-05:00"
@@ -30,6 +35,7 @@ fleet:
 demo_aircraft:
   ev-orl: 2
   ev-lal: 1
+  ev-suntrax: 1
 fleet_staging:
   ev-water-st: 8
 stand_capacity:

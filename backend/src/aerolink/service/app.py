@@ -23,6 +23,8 @@ from aerolink.service.live_ws import Hub
 from aerolink.service.live_ws import router as ws_router
 from aerolink.service.pilot import router as pilot_router
 from aerolink.service.planner import Planner
+from aerolink.service.reroute import CHECK_S, check_all
+from aerolink.service.reroute import router as reroute_router
 from aerolink.service.runtime import Runtime
 from aerolink.service.settings import Settings
 from aerolink.service.sim_driver import SimDriver, demo_homes
@@ -103,6 +105,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, run
             await rt.refresh_registry()
             await rt.track_unit_flights()
 
+        async def reroute_check() -> None:
+            await check_all(rt)
+
         async def purge() -> None:
             n = await st.purge_telemetry(settings.telemetry_retention_days)
             if n:
@@ -115,6 +120,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, run
             asyncio.create_task(_every(settings.forecast_refresh_seconds, refresh_forecast)),
             asyncio.create_task(_every(1.0, flush)),
             asyncio.create_task(_every(2.0, housekeeping)),
+            asyncio.create_task(_every(CHECK_S, reroute_check)),
             asyncio.create_task(_every(3600.0, purge)),
         ]
         await purge()
@@ -188,6 +194,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, run
     app.include_router(api_router)
     app.include_router(auth.router)
     app.include_router(pilot_router)
+    app.include_router(reroute_router)
     app.include_router(ws_router)
     return app
 

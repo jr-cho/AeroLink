@@ -37,6 +37,7 @@ from aerolink.sim.demo_flight import (
     DemoFlightError,
     DemoFlightUnavailable,
     ScriptedTimeline,
+    SwitchPointPassed,
     fly_demo,
     record_scripted,
     run_demo_simulation,
@@ -49,6 +50,7 @@ from aerolink.sim.state import ON_PAD
 log = logging.getLogger("aerolink.sim")
 TICK_S = 0.1
 PREFIX_S = 300.0  # simulated seconds replayed while the full run is still being computed
+SWITCH_LEAD_S = 5.0  # sim seconds ahead of the replay a route switch takes effect (covers the simulation time)
 IDLE_REPORT_S = 1.0  # a parked demo aircraft that left the scripted replay reports this often (wall seconds)
 
 
@@ -382,6 +384,47 @@ class SimDriver:
         self.runs[row["flight_id"]] = run
         self.taken.add(aircraft_id)
         return row
+
+    async def switch_demo_route(self, flight_id: str, new_option: c.RouteOption, switch_node: str) -> None:
+        """Move the demo flight onto ``new_option`` (a path that leaves the current one at ``switch_node`` ahead and
+        reaches the same destination). The route flown so far stays the counterfactual (role ``original``). One
+        switch per flight: a second request raises ``SwitchPointPassed``. Raises RuntimeError without a flight in
+        progress, ``SwitchPointPassed`` when the aircraft passed the node, ``DemoFlightError`` when the new route
+        cannot be flown."""
+        run = self.runs.get(flight_id)
+        if run is None:
+            raise RuntimeError("no demo flight in progress")
+        timeline = self.timeline
+        if timeline is None:
+            raise RuntimeError("the simulation is still starting")
+        if run.flight.switched_t is not None:
+            raise SwitchPointPassed("this flight already switched its route once")
+        t_switch = run.flight.t0 + (time.monotonic() - run.started_wall) * self.speed + SWITCH_LEAD_S
+        base = run.flight
+
+        def simulate() -> DemoFlight:
+            return fly_demo(
+                self.network,
+                timeline,
+                run.aircraft_id,
+                list(base.path),
+                base.t0,
+                switch=(t_switch, switch_node, list(new_option.path)),
+            )
+
+        new = await run_demo_simulation(simulate)
+        if self.runs.get(flight_id) is not run or run.flight is not base:
+            raise RuntimeError("no demo flight in progress")
+        assert new.switched_t is not None
+        if (time.monotonic() - run.started_wall) * self.speed >= new.switched_t - base.t0:
+            raise SwitchPointPassed(f"the aircraft passed {switch_node} while the new route was computed")
+        if run.alternative_role != "original":
+            run.alternative, run.alternative_option = run.flight, run.chosen
+            run.alternative_role, run.alternative_reason = "original", None
+        run.flight = new
+        run.times = [t for t, _ in new.records]
+        run.chosen = new_option
+        run.predicted_eta_s = new_option.eta.time.timestamp()
 
     def _feed_demo_runs(self) -> None:
         for run in list(self.runs.values()):

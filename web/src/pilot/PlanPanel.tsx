@@ -60,8 +60,8 @@ export function Compare({ recommended, shortest }: { recommended: RouteOption; s
   const rows: [string, (o: RouteOption) => string][] = [
     ["Travel time T", (o) => fmtDuration(o.cost.travel_time_s)],
     ["Congestion penalty P (0 to 1)", (o) => f2(o.cost.congestion_penalty)],
-    ["Weight λ (s per unit P)", (o) => `${Math.round(o.cost.lambda)}`],
-    ["Total cost C = T + λ·P", (o) => `${Math.round(o.cost.total)} s`],
+    ["Weight λ (min per unit P)", (o) => `${Math.round(o.cost.lambda / 60)}`],
+    ["Total cost C = T + λ·P", (o) => fmtDuration(o.cost.total)],
     ["ETA", (o) => fmtClock(o.eta.time)],
   ];
   return (

@@ -120,5 +120,8 @@ describe("routing and helpers", () => {
   it("formats in aviation units", () => {
     expect(fmtKt(50)).toBe("97 kt");
     expect(fmtDuration(125)).toBe("2 min");
+    expect(fmtDuration(45)).toBe("1 min");
+    expect(fmtDuration(20)).toBe("under 1 min");
+    expect(fmtDuration(263)).toBe("4 min");
   });
 });

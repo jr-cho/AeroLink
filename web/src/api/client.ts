@@ -5,6 +5,7 @@
  * Base URL: `VITE_API_BASE` (empty = same origin, which is how prod and the Vite proxy work).
  * Cookies (`aerolink_ops`, `aerolink_pilot`) are same-origin and set by the backend; this file never reads them.
  */
+import { uuid } from "../pilot/helpers.ts";
 import type {
   AircraftRow,
   Disclaimer,
@@ -14,6 +15,7 @@ import type {
   PairResponse,
   PilotMe,
   Readyz,
+  RerouteDecision,
   RouteRequest,
   RouteResponse,
   RouteSelection,
@@ -97,6 +99,11 @@ export const api = {
   routes: (req: RouteRequest) => post<RouteResponse>("/api/routes", req),
   createFlight: (sel: RouteSelection) => post<Flight>("/api/flights", sel),
   endFlight: (id: string) => post<Flight>(`/api/flights/${encodeURIComponent(id)}/end`),
+  /** In-flight reroute: accept or decline the offer in the pilot snapshot. Accept answers with the flight on its new path. */
+  reroute: (flightId: string, offerId: string, decision: "accept" | "decline") => {
+    const body: RerouteDecision = { schema_version: "5.0", message_id: uuid(), offer_id: offerId, decision };
+    return post<Flight>(`/api/flights/${encodeURIComponent(flightId)}/reroute`, body);
+  },
   flight: (id: string) => get<Flight>(`/api/flights/${encodeURIComponent(id)}`),
   /** External units only (device token as bearer); the web app itself never posts telemetry. */
   telemetry: (records: Telemetry | Telemetry[], deviceToken: string) =>

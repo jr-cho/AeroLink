@@ -122,5 +122,6 @@
       "level": "low",
       "expected_aircraft": 0.2
     }
-  ]
+  ],
+  "reroute_offer": null
 }

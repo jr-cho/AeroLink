@@ -36,7 +36,7 @@ from aerolink.sim.pilot import Pilot
 from aerolink.sim.runner import SimulationResult, run_simulation
 from aerolink.sim.scenarios import Scenario
 from aerolink.sim.separation import ConflictProbe, following_caps, reset_velocity_caps
-from aerolink.sim.state import AircraftState, PadState, SimPosition, WindField, WorldState
+from aerolink.sim.state import AircraftState, FlightLeg, PadState, SimPosition, WindField, WorldState
 from aerolink.sim.telemetry import telemetry_record
 from aerolink.sim.traffic import TrafficIndex
 
@@ -58,7 +58,7 @@ async def run_demo_simulation[T](work: Callable[[], T], timeout_s: float | None 
     limit = DEMO_FLIGHT_TIMEOUT_S if timeout_s is None else timeout_s
     try:
         return await asyncio.wait_for(asyncio.to_thread(work), limit)
-    except DemoFlightError:
+    except (DemoFlightError, SwitchPointPassed):
         raise
     except TimeoutError as e:
         raise DemoFlightUnavailable(f"the demo flight simulation took longer than {limit:g} s") from e
@@ -68,6 +68,10 @@ async def run_demo_simulation[T](work: Callable[[], T], timeout_s: float | None 
 
 class DemoFlightError(Exception):
     """The flight cannot be simulated (for example the route does not fit one charge)."""
+
+
+class SwitchPointPassed(Exception):
+    """The aircraft is already past the switch node (it crossed it before the switch time)."""
 
 
 # --- recording the scripted run ------------------------------------------------------------------------------
@@ -161,6 +165,7 @@ class DemoFlight:
     min_gap_m: float  # closest horizontal approach to a scripted aircraft that was also within the vertical minimum
     losses: int  # steps with a scripted aircraft inside both separation minima (the demo aircraft is meant to yield)
     holds_s: float  # time spent holding for the pad
+    switched_t: float | None = None  # sim time the aircraft crossed the switch node and took the new legs
 
     @property
     def travel_time_s(self) -> float:
@@ -190,15 +195,52 @@ def _hdist_m(a: SimPosition, b: SimPosition) -> float:
     return math.hypot((b.lat - a.lat) * 111_320.0, (b.lon - a.lon) * 111_320.0 * k)
 
 
+class _SwitchingPilot(Pilot):
+    """A pilot that, at ``switch_node`` (an intermediate node of its path) at or after ``t_switch``, continues on the
+    legs of ``new_path`` from that node. Crossing the node earlier raises ``SwitchPointPassed``."""
+
+    def __init__(self, *args, switch: tuple[float, str, list[str]]):
+        super().__init__(*args)
+        self.t_switch, self.switch_node, self.new_path = switch
+        self.switched_t: float | None = None
+
+    def on_node(self, node: str) -> list[FlightLeg] | None:
+        super().on_node(node)
+        if node != self.switch_node or self.switched_t is not None:
+            return None
+        if self.world.t < self.t_switch:
+            raise SwitchPointPassed(f"{node} was crossed at t={self.world.t:g}, before the switch at {self.t_switch:g}")
+        ac = self.ac
+        plan = ac.active_flight
+        assert plan is not None
+        speed = ac.legs[ac.leg_index - 1].planned_speed_mps  # the leg the aircraft just finished
+        self.switched_t = self.world.t
+        plan.path = list(self.new_path)
+        return self._legs(self.new_path[self.new_path.index(node) :], speed)
+
+
 def fly_demo(
     network: Network,
     timeline: ScriptedTimeline,
     aircraft_id: str,
     path: list[str],
     t0: float,
+    switch: tuple[float, str, list[str]] | None = None,
 ) -> DemoFlight:
     """Fly ``aircraft_id`` along ``path`` from sim time ``t0``, one-way against the scripted run. Deterministic: the
-    same (scenario, seed, aircraft, path, t0) gives the same flight."""
+    same (scenario, seed, aircraft, path, t0) gives the same flight.
+
+    ``switch = (t_switch, switch_node, new_path)`` moves the flight onto ``new_path`` (the full route, equal to ``path``
+    up to ``switch_node``, same destination) when it crosses ``switch_node`` at sim time >= ``t_switch``. The seeds do
+    not depend on the switch, so every record before ``DemoFlight.switched_t`` equals the unswitched flight's.
+    Raises ``SwitchPointPassed`` when the node was crossed earlier, ``ValueError`` for an impossible switch."""
+    if switch is not None:
+        _, node, new_path = switch
+        if node not in path[1:-1]:
+            raise ValueError(f"switch node {node!r} is not an intermediate node of the path")
+        i = path.index(node)
+        if new_path[: i + 1] != path[: i + 1] or new_path[-1] != path[-1]:
+            raise ValueError("the new path must equal the path up to the switch node and end at the same destination")
     scenario, seed = timeline.scenario, timeline.seed
     dt = scenario.dt_s
     cfg = _controller_cfg(scenario)
@@ -223,7 +265,11 @@ def fly_demo(
         gust_fraction=scenario.wind.gust_fraction,
     )
     world = WorldState(t=t0, aircraft={aircraft_id: d}, pads={}, rng=np.random.default_rng(s_world), wind=wind)
-    pilot = Pilot(aircraft_id, network, world, _FixedPath(path), cfg)
+    pilot = (
+        Pilot(aircraft_id, network, world, _FixedPath(path), cfg)
+        if switch is None
+        else _SwitchingPilot(aircraft_id, network, world, _FixedPath(path), cfg, switch=switch)
+    )
     sep = scenario.separation
     probe = ConflictProbe(network, sep) if scenario.world.separation else None
     member: dict[str, set[str]] = {}  # pad -> which of its lists the demo aircraft is in: queue, occupants, stands
@@ -289,6 +335,10 @@ def fly_demo(
             pilot.holding()
         else:
             pilot.fly(dt)
+        if isinstance(pilot, _SwitchingPilot) and pilot.switched_t is not None:
+            plan = d.active_flight
+            if plan is not None and plan.diverted:
+                raise DemoFlightError("the new route does not fit the remaining charge")
         reset_velocity_caps(world.aircraft)
         if d.status == "holding" and hold_start is None:
             hold_start = t
@@ -313,5 +363,7 @@ def fly_demo(
         if rec is not None:
             records.append((t, rec))
         if departed_t is not None and d.status == "turnaround":
-            return DemoFlight(list(path), t0, departed_t, t, records, min_gap, losses, holds)
+            switched_t = pilot.switched_t if isinstance(pilot, _SwitchingPilot) else None
+            final = list(switch[2]) if switch is not None else list(path)
+            return DemoFlight(final, t0, departed_t, t, records, min_gap, losses, holds, switched_t)
     raise DemoFlightError("the flight did not land within three hours of simulated time")
