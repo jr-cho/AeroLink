@@ -1,0 +1,104 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{AeroLink: Calibrated Arrival-Time Prediction and\\Route Advice for eVTOL Corridors (Summary)}
+
+\author{\IEEEauthorblockN{1\textsuperscript{st} Joshua Gottus}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Florida Polytechnic University}\\
+Lakeland, USA \\
+jgottus9500@floridapoly.edu}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Carla Cruz-Valenzuela}
+\IEEEauthorblockA{\textit{Department of Civil Engineering} \\
+\textit{Florida Polytechnic University}\\
+Lakeland, USA \\
+ccruzvalenzuela9582@floridapoly.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+AeroLink is an advisory prototype for eVTOL aircraft on low-altitude corridors in Central Florida. A LightGBM model predicts arrival times with calibrated p10 to p90 windows, and a deterministic engine ranks routes by predicted time plus a congestion penalty. On held-out simulated flights, the model halves the mean ETA error of a constant-velocity baseline, from 119.8~s to 62.4~s. On nine scenarios, the engine always chose the shortest path, because every alternative on this network costs more than the simulated congestion.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Advanced Air Mobility, eVTOL, arrival-time prediction, conformal prediction, route guidance.
+\end{IEEEkeywords}
+
+\section{Problem}
+FDOT promotes an Aerial Highway Network along Florida's highway corridors \cite{fdot2026aam}. A pilot on such a corridor needs an arrival time with an honest range, and advice on which route to fly when traffic builds up. AeroLink provides both as advice only, and it never controls a flight.
+
+\section{Approach}
+Fig.~\ref{fig:flow} shows the data flow.
+\begin{itemize}
+\item \textbf{ETA model.} LightGBM \cite{ke2017lightgbm} predicts the log ratio of actual to constant-velocity time. Features include the speeds that other aircraft fly on each corridor over the last 5 minutes, so the model can respond to a developing slowdown.
+\item \textbf{Calibration.} Conformalized quantile regression \cite{romano2019cqr} in MAPIE wraps each estimate in a p10 to p90 window with an 80\% target.
+\item \textbf{Route engine.} For three distinct shortest paths, the engine computes $C = T + \lambda P$, where $T$ is the predicted travel time, $P \in [0,1]$ is the risk of bunching with other planned flights, and $\lambda = 600$~s. It always shows the shortest path.
+\item \textbf{In-flight reroute.} Every 5~s, the engine offers a faster route if it saves at least 2~minutes and 10\% of the remaining time. The pilot accepts or declines.
+\item \textbf{Data.} A deterministic simulator flies nine scenarios on a 43-node corridor network built from FDOT highways and FAA airspace data. Real tracks come from 36{,}593 adsb.lol segments over 14 days.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=2mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=6.5mm, text width=15mm},
+  arr/.style={-{Stealth[length=1.5mm]}, thin}]
+\node[box] (t) {Telemetry\\(simulated)};
+\node[box, right=of t] (m) {ETA model\\LightGBM + CQR};
+\node[box, right=of m] (r) {Route engine\\$C = T + \lambda P$};
+\node[box, below=of m] (o) {Observed\\corridor speeds};
+\node[box, below=of r] (p) {Pilot and\\Ops views};
+\draw[arr] (t) -- (m);
+\draw[arr] (m) -- (r);
+\draw[arr] (t) |- (o);
+\draw[arr] (o) -- (m);
+\draw[arr] (r) -- (p);
+\end{tikzpicture}\hfill
+\raisebox{-2mm}{\includegraphics[width=0.2\columnwidth]{figures/qr-demo.pdf}}
+\caption{Data flow. The QR code opens the live demo, aerolink.jr-cho.com.}
+\label{fig:flow}
+\end{figure}
+
+\section{Results}
+Table~\ref{tab:sum} compares the model with the constant-velocity baseline on held-out simulated seeds. Without slowdowns, the windows meet their 80\% target. Under sudden slowdowns, coverage drops to 0.55.
+
+\begin{table}[t]
+\caption{Held-out results (constant-velocity baseline in parentheses)}
+\label{tab:sum}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Measure & Value & Baseline \\
+\midrule
+Mean ETA error in flight & 62.4 s & (119.8 s) \\
+Window coverage in flight (target 0.80) & 0.73 & (0.47) \\
+Coverage without slowdowns & 0.82 & (0.59) \\
+Mean ETA error, 30 to 45 min ahead & 127.8 s & (415.7 s) \\
+Scenarios where AI differs from shortest & 0 of 9 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The route engine agreed with the shortest path on all nine scenarios. Alternatives are about 4 to 23 minutes longer, and simulated congestion costs less, so agreeing was correct.
+
+\section{Limitations and Conclusion}
+All traffic is simulated, with no weather or live airspace data. Real use would need a safety case and validation on real eVTOL flights. Calibrated ETAs beat a physical baseline but did not change route choice on this network.
+
+\begin{thebibliography}{00}
+\bibitem{fdot2026aam} Florida Department of Transportation, ``Advanced air mobility.'' [Online]. Available: \url{https://fdot.gov/aviation/advanced-air-mobility}
+\bibitem{ke2017lightgbm} G. Ke, Q. Meng, T. Finley, T. Wang, W. Chen, W. Ma, Q. Ye, and T.-Y. Liu, ``LightGBM: A highly efficient gradient boosting decision tree,'' in \emph{Advances in Neural Information Processing Systems}, vol.~30, 2017.
+\bibitem{romano2019cqr} Y. Romano, E. Patterson, and E. Cand\`es, ``Conformalized quantile regression,'' in \emph{Advances in Neural Information Processing Systems}, vol.~32, 2019.
+\end{thebibliography}
+
+\end{document}

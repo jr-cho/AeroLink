@@ -1,0 +1,294 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{AeroLink: Calibrated Arrival-Time Prediction and\\Traffic-Aware Route Advice for eVTOL Corridors\\in Central Florida}
+
+\author{\IEEEauthorblockN{1\textsuperscript{st} Joshua Gottus}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Florida Polytechnic University}\\
+Lakeland, USA \\
+jgottus9500@floridapoly.edu}
+\and
+\IEEEauthorblockN{2\textsuperscript{nd} Carla Cruz-Valenzuela}
+\IEEEauthorblockA{\textit{Department of Civil Engineering} \\
+\textit{Florida Polytechnic University}\\
+Lakeland, USA \\
+ccruzvalenzuela9582@floridapoly.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+Electric vertical takeoff and landing (eVTOL) aircraft are expected to fly low-altitude corridors along Florida's interstates. Pilots on these corridors need arrival-time estimates that state their own uncertainty, and route advice that accounts for traffic ahead. AeroLink is an advisory prototype for this setting. A LightGBM model predicts the arrival time at each node of a route as a correction to a constant-velocity estimate. Conformalized quantile regression wraps each estimate in a p10 to p90 window. The model also reads the speeds that other aircraft fly on each corridor, so it can respond to a slowdown that is still developing. A deterministic engine ranks candidate routes by predicted travel time plus a weighted congestion penalty. During a flight, it offers a faster route only when the saving is large enough, and the pilot decides. We evaluate AeroLink in a deterministic simulator on a 43-node corridor network between Tampa, Lakeland, Orlando and Sebring. On held-out simulated flights, the model halves the mean in-flight ETA error of the constant-velocity baseline, from 119.8~s to 62.4~s. Its windows cover 73\% of arrivals against an 80\% target. On nine scenarios, the route engine always chose the shortest path. On this network, every alternative costs more time than the simulated congestion does. We report both outcomes and the limits of the prototype.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Advanced Air Mobility, eVTOL, arrival-time prediction, conformal prediction, gradient boosting, route guidance, uncertainty quantification.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Advanced Air Mobility (AAM) plans to move passengers and cargo with eVTOL aircraft over short regional trips \cite{faa2023uam,patterson2021nasauam}. The Florida Department of Transportation (FDOT) promotes an Aerial Highway Network along the state's highway corridors, starting with Interstate~4 \cite{fdot2026aam,fdot2026orlando}. Corridor traffic creates a planning problem that ground navigation already knows. The shortest route is not always the fastest, and a delay ahead matters more than a delay behind.
+
+A pilot planning a corridor flight needs two pieces of information. The first is a realistic arrival time with an honest range around it. The second is advice on which route to fly when traffic builds up. A single point estimate hides the risk of a late arrival. A window that is too narrow is worse, because it suggests a certainty that the data does not support.
+
+AeroLink addresses both needs as an advisory tool. It recommends and explains. It never approves, rejects or controls a flight, and it is not an air traffic control (ATC) system. This paper makes four contributions:
+\begin{itemize}
+\item An ETA model that predicts a correction to a constant-velocity estimate with LightGBM \cite{ke2017lightgbm}, calibrated with conformalized quantile regression \cite{romano2019cqr,taquet2022mapie}. The model uses observed corridor speeds as features.
+\item A deterministic route engine that ranks candidate paths by predicted time plus a congestion penalty. An in-flight reroute rule offers faster routes that the pilot accepts or declines.
+\item A deterministic simulator and an evaluation harness that compare the engine with plain shortest-path routing on nine scenarios.
+\item A working system with a QR-paired pilot screen and an operations page, which we use for demonstrations.
+\end{itemize}
+We report the results as measured, including the scenarios where the AI adds no route benefit.
+
+\section{Related Work}
+Machine learning for flight arrival-time prediction is an active area for commercial aviation \cite{ayhan2018eta}. Gradient-boosted trees perform well on tabular flight features and train quickly \cite{ke2017lightgbm}. Most of this work produces point estimates. Conformal prediction adds a coverage guarantee under exchangeability without assumptions on the model \cite{vovk2005algorithmic,angelopoulos2021gentle}. Conformalized quantile regression (CQR) adapts the interval width to each input \cite{romano2019cqr}, and the MAPIE library implements it for scikit-learn models \cite{taquet2022mapie}.
+
+Research on urban air mobility traffic management covers corridor design, scheduling and vertiport operations \cite{patterson2021nasauam,hill2020uamconops,kleinbekman2020rolling}. Open ADS-B data from crowdsourced networks makes real low-altitude tracks available for study \cite{schafer2014opensky,adsblol2026history}. For route candidates, we use the classic $k$ shortest loopless paths \cite{yen1971kshortest}. AeroLink combines these parts in an advisory loop and measures whether calibrated ETAs change route choice on a realistic corridor graph.
+
+\section{System Overview}
+Fig.~\ref{fig:arch} shows the data flow. Telemetry from the simulator or a physical unit enters one ingest path. A state estimator keeps live tracks and computes, for each corridor edge, how fast aircraft flew over the last 5 minutes compared with cruise speed. The ETA model and a traffic forecast feed the route engine. A FastAPI service exposes the results over REST and WebSockets, stores state in SQLite, and serves two views through a Caddy proxy.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=4.5mm and 3mm,
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=6.5mm, inner sep=2pt, text width=21mm},
+  arr/.style={-{Stealth[length=1.6mm]}, thin}]
+\node[box] (sim) {Simulator\\(in process)};
+\node[box, right=of sim] (unit) {Physical unit\\(HTTP telemetry)};
+\node[box, below=of $(sim)!0.5!(unit)$] (ing) {Ingest and\\state estimator};
+\node[box, below=of ing] (pred) {ETA model\\(LightGBM + CQR)\\and traffic forecast};
+\node[box, left=of pred] (net) {Corridor network\\(43 nodes)};
+\node[box, below=of pred] (eng) {Route engine\\$C = T + \lambda P$};
+\node[box, below=of eng] (api) {FastAPI service\\REST, WebSockets, SQLite};
+\node[box, below left=of api, xshift=8mm] (pilot) {Pilot view\\(QR-paired)};
+\node[box, below right=of api, xshift=-8mm] (ops) {Ops view\\(login)};
+\draw[arr] (sim) -- (ing);
+\draw[arr] (unit) -- (ing);
+\draw[arr] (ing) -- node[right, font=\tiny, align=left]{observed\\corridor speeds} (pred);
+\draw[arr] (pred) -- (eng);
+\draw[arr] (net) |- (eng);
+\draw[arr] (eng) -- (api);
+\draw[arr] (api) -- (pilot);
+\draw[arr] (api) -- (ops);
+\end{tikzpicture}
+\caption{AeroLink data flow. The model changes times and ranking. The corridor graph fixes the route geometry.}
+\label{fig:arch}
+\end{figure}
+
+A pilot pairs a phone or tablet with an aircraft by scanning its QR code and needs no account. The pilot screen lists route options with ETA windows, predicted congestion per leg and a plain-text explanation of the ranking. Operations staff log in to a page that lists every aircraft with its QR code and controls the simulation. Both views show a persistent advisory notice and ask for a one-time acknowledgement of the AI disclaimer.
+
+\section{Corridor Network and Simulator}
+\subsection{Network}
+An offline build combines landing sites and waypoints, FDOT highway centerlines and FAA airspace constraint volumes into one graph. The committed network has 43 nodes, 17 corridors and 28 connectors in a 1{,}000 to 3{,}000~ft band. Six eVTOL sites serve as destinations: two modeled downtown sites in Tampa and Orlando, plus Orlando Executive, Lakeland Linder, Sebring Regional and SunTrax. Routes never cross restricted or military airspace. They cross Class~D airspace only with ATC coordination and Class~B airspace only on designated routes into downtown Tampa and Orlando. These rules are modeling choices and do not establish regulatory validity.
+
+\subsection{Simulator}
+The simulator advances point-mass aircraft along corridors in fixed time steps, with acceleration limits and a wind field. It models battery energy by flight phase, landing pads with first-in first-out queues, parking stands and separation rules for simulated pilots. An optional invariant checker records violations, and the tests enable it. The same scenario and seed give byte-identical telemetry, and tests compare digests to enforce this. Nine YAML scenarios cover nominal days, interstate peaks, event egress, a race weekend, diversions and telemetry dropouts.
+
+A scenario can slow aircraft on named corridor edges for a time range. Only the simulator physics reads this setting, so the route engine and the model must infer a slowdown from the aircraft they observe. The demonstration scenario \texttt{demo\_congestion} slows the Interstate~4 corridor between Lakeland and downtown Tampa to 40\% of normal speed for its whole two-hour run. This slowdown is synthetic and labeled as such.
+
+\section{Arrival-Time Model}
+\subsection{Formulation}
+Let $\hat{t}_{cv}$ be the constant-velocity time from the current position to a node at cruise speed. With $t$ the actual time, the ETA head predicts $y = \log(t / \hat{t}_{cv})$, and the predicted ETA is $\hat{t} = e^{\hat{y}}\,\hat{t}_{cv}$. Predicting a residual over a physical baseline keeps the model stable on routes and distances it saw rarely in training. A separate model of the same form handles departures, where the aircraft has no speed yet.
+
+The base features describe the flight: the local hour, the remaining distance, the constant-velocity remaining time, and the current speed and its ratio to cruise speed. Further features count the nodes and merges left, flag departures and give the expected traffic ahead. Three observed-traffic features describe the route ahead. For each corridor edge $e$, the state estimator computes the speed ratio $\rho_e$. It is the mean ground speed of aircraft on $e$ over the last 300~s, divided by the nominal cruise speed $v_c$. The first feature is the extra time that slow edges imply along the remaining path $\pi$:
+\begin{equation}
+\Delta_{obs} = \sum_{e \in \pi,\ \rho_e < 1} \frac{L_e}{v_c}\left(\frac{1}{\max(\rho_e, 0.1)} - 1\right),
+\label{eq:obs}
+\end{equation}
+where $L_e$ is the length of $e$ still ahead. The other two are the smallest observed $\rho_e$ on the path and the number of observed edges. These features are missing when no aircraft flew the path recently, and LightGBM handles the missing values natively.
+
+\subsection{Calibration}
+Three LightGBM regressors with a quantile loss predict the 10th, 50th and 90th percentiles of $y$. MAPIE applies conformalized quantile regression on a held-back calibration split, so that the p10 to p90 window covers about 80\% of calibration cases \cite{romano2019cqr,taquet2022mapie}. The same mechanism calibrates a position head that predicts position at 30, 60, 120 and 300~s ahead. It uses one model per horizon, axis and quantile. The route engine does not use the position head, and we report it only as a check on real flights.
+
+\subsection{Training Data}
+The model trains on simulated runs of all nine scenarios with seeds 1 to 6 (54 runs). Seeds 101 and 102 (18 runs) are held out. To teach the observed-traffic features, 26 training runs and 11 held-out runs receive a random synthetic corridor slowdown. Each slowdown covers one to three consecutive edges, with a speed factor of 0.3 to 0.7, for 20 to 120 minutes. No random slowdown touches the demonstration corridor. Samples split by flight, with 80\% for fitting and 20\% for calibration.
+
+Real data comes from the adsb.lol open ADS-B archive \cite{adsblol2026history}. A pipeline keeps helicopter and light-aircraft tracks over Central Florida between 100 and 3{,}000~ft and 40 to 160~kt. It removes airline and military traffic and resamples to 1~Hz. Over 14 days, the archive held 6.7 million positions inside the region. The filters kept 4.4 million of them, in 36{,}593 segments, with 10 days for training and 4 days held out. The pipeline replaces aircraft identifiers with pseudonyms before any file is stored. A retrain from the recorded command, seeds and library versions produced an identical model file.
+
+\section{Route Engine and In-Flight Reroute}
+\subsection{Ranking}
+For each request, the engine takes the three most distinct shortest paths between origin and destination \cite{yen1971kshortest}. A candidate may share at most 70\% of its edges with a better one, and the engine drops candidates that one battery charge cannot fly. Each candidate gets the cost
+\begin{equation}
+C = T + \lambda P,
+\label{eq:cost}
+\end{equation}
+where $T$ is the predicted travel time including pad and junction waits, $P \in [0,1]$ is a bunching risk, and $\lambda = 600$~s per unit of $P$. For a candidate path $\pi$ with ETA window $[a_n, b_n]$ at node $n$, and a planned flight $f$ whose arrival at $n$ falls in the 120~s window $W_{f,n}$ centered on its predicted time,
+\begin{equation}
+P = \min\!\left(1, \frac{1}{|\pi|}\sum_{f}\sum_{n \in \pi} \frac{|[a_n, b_n] \cap W_{f,n}|}{\max(1, b_n - a_n)}\right).
+\label{eq:risk}
+\end{equation}
+$P$ grows when the candidate's arrival window overlaps the arrivals of other planned flights at shared nodes. Separately, the traffic forecast counts expected arrivals per node and minute. It maps these counts to low, moderate or heavy congestion, which the pilot sees for each leg.
+
+The engine returns the options ranked by $C$ and always includes the shortest path, marked as such. Each option carries a template explanation built from the cost terms, with no language model involved. The engine is deterministic: the same network, model, planned flights, observations and time give the same ranking. Golden tests pin the rankings and the explanation text.
+
+\subsection{In-Flight Reroute}
+Every 5~s during a flight, an advisor scores the rest of the current route. It also scores every alternative that leaves the route at a node still ahead of the aircraft. For each leg, it takes the larger of the model's leg time and the time implied by the corridor speed that aircraft fly now. The advisor offers the best alternative only if it saves at least 2~minutes and at least 10\% of the remaining time. The pilot selects Switch or Keep my route. A declined route is not offered again on that flight, and an offer expires once the aircraft passes the switch node. Fig.~\ref{fig:screens} shows the pilot screen.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[t]{0.49\columnwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/pilot-plan.png}\\
+{\scriptsize (a) Route options}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\columnwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/pilot-reroute.png}\\
+{\scriptsize (b) In-flight reroute offer}
+\end{minipage}
+\caption{Pilot screen against a mock backend. (a) Ranked route options with ETA windows. (b) The offer of a faster route, which the pilot accepts or declines.}
+\label{fig:screens}
+\end{figure}
+
+\section{Implementation and Testing}
+The backend is a Python service built on FastAPI with SQLite storage and a single schema migration. JSON Schemas define nine message types, and Pydantic models mirror them. A test proves that the schemas and the models agree. The web client is a React and TypeScript application with a MapLibre map and an offline vector basemap. Docker Compose runs two services: the backend with the in-process simulator, and a Caddy proxy that terminates TLS and serves the web client.
+
+Access control follows the advisory role. A pilot screen pairs with exactly one aircraft through a 10-character code in its QR link, and the service rate limits wrong codes. Operations staff log in with one of two fixed accounts whose passwords exist only as scrypt hashes. A physical unit posts telemetry with a bearer token that the service stores hashed. If the model file is missing or corrupt, the service falls back to the constant-velocity forecaster and marks every response as degraded.
+
+The backend test suite has 967 passing tests. They include byte-level determinism checks for the simulator, golden files that pin route rankings and explanation texts, and access-control tests. The web client has 138 unit tests and 118 browser tests against a mock backend. Continuous integration runs these suites and the full B0 against AI evaluation on every pull request and every push to the main branch.
+
+\section{Evaluation}
+\subsection{Setup}
+We measure ETA accuracy on the held-out simulated seeds. The comparison is the constant-velocity baseline (cv), which assumes cruise speed and a fixed spread. We report the mean and 90th-percentile absolute error and the share of arrivals inside the p10 to p90 window. For route choice, an evaluation harness flies every scenario twice: once with plain shortest-path routing (B0) and once with the AeroLink engine (AI). It reports door-to-door time, how often the AI departs from the shortest path, and repeatability.
+
+\subsection{ETA Accuracy}
+Table~\ref{tab:eta} lists the results. In flight, the model halves the mean error, from 119.8~s to 62.4~s, and raises window coverage from 0.47 to 0.73. Without slowdowns, the model reaches 22.8~s mean error and 0.82 coverage, which meets the 0.80 target. Under slowdowns, the error grows to 141.7~s and coverage drops to 0.55. Fig.~\ref{fig:horizon} shows that the advantage holds at every horizon and is largest at the longest one. At horizons of 30 to 45 minutes, the mean error is 127.8~s against 415.7~s for cv.
+
+\begin{table}[t]
+\caption{ETA error on held-out simulated seeds (cv in parentheses)}
+\label{tab:eta}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Case & $n$ & Mean error (s) & p90 error (s) & Coverage \\
+\midrule
+In flight, all & 12{,}057 & 62.4 (119.8) & 195.3 (284.9) & 0.73 (0.47) \\
+\quad no slowdown & 8{,}045 & 22.8 (84.5) & 60.5 (158.1) & 0.82 (0.59) \\
+\quad slowdown & 4{,}012 & 141.7 (190.4) & 377.7 (457.6) & 0.55 (0.25) \\
+At departure, all & 260 & 139.4 (190.3) & 301.1 (427.7) & 0.74 (0.40) \\
+\quad no slowdown & 184 & 79.5 (107.5) & 166.5 (229.0) & 0.84 (0.52) \\
+\quad slowdown & 76 & 284.4 (390.7) & 654.5 (842.7) & 0.50 (0.12) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=4.6cm,
+  ybar, bar width=6pt,
+  symbolic x coords={5,10,20,30,45},
+  xtick=data,
+  xlabel={Horizon, upper bound of bin (min)},
+  ylabel={Mean ETA error (s)},
+  ymin=0, ymax=460,
+  legend style={at={(0.02,0.98)}, anchor=north west, font=\scriptsize, draw=none},
+  tick label style={font=\scriptsize}, label style={font=\scriptsize},
+  enlarge x limits=0.15]
+\addplot[fill=gray!35, draw=gray!70!black] coordinates {(5,45.9) (10,72.4) (20,105.3) (30,173.8) (45,415.7)};
+\addplot[fill=blue!55, draw=blue!60!black] coordinates {(5,19.1) (10,36.8) (20,71.0) (30,113.0) (45,127.8)};
+\legend{cv baseline, aerolink-gbm}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean in-flight ETA error by prediction horizon on held-out simulated seeds. Model window coverage stays between 0.72 and 0.75 in every bin, and cv coverage ranges from 0.33 to 0.57.}
+\label{fig:horizon}
+\end{figure}
+
+At departure, a slowdown that has not been observed yet is hard to predict. On slowdown departures, the model's median signed error is $+211.6$~s, so it predicts arrivals that are too early. This bias is the main source of the coverage gap.
+
+Table~\ref{tab:pos} lists the position head on four held-out days of real flights. It improves on cv at every horizon. Its horizontal window coverage stays between 0.78 and 0.80, while cv coverage stays at or under 0.12. The mean error gain shrinks with the horizon, because a light aircraft or helicopter can turn or change speed at any time.
+
+\begin{table}[t]
+\caption{Position error on four held-out days of real flights (cv in parentheses)}
+\label{tab:pos}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+Horizon (s) & $n$ & Mean error (m) & Horizontal coverage \\
+\midrule
+30 & 3{,}000 & 219.7 (282.2) & 0.78 (0.11) \\
+60 & 2{,}774 & 705.3 (861.9) & 0.80 (0.12) \\
+120 & 2{,}365 & 1{,}916.2 (2{,}347.8) & 0.80 (0.10) \\
+300 & 1{,}555 & 6{,}392.0 (8{,}138.6) & 0.79 (0.06) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Route Choice}
+Table~\ref{tab:route} lists the route results. On all nine scenarios, the AI recommended the shortest path for every trip, so door-to-door times for B0 and AI are identical. Every run repeated exactly.
+
+\begin{table}[t]
+\caption{Route choice per scenario: B0 (shortest path) against AI}
+\label{tab:route}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Scenario & Trips & Mean (s) & AI differs & ETA error (s) & Coverage \\
+\midrule
+demo\_congestion & 10 & 2{,}489.5 & 0/10 & 841.4 & 0.10 \\
+fdot\_high\_peak & 34 & 1{,}301.2 & 0/59 & 79.6 & 0.76 \\
+i4\_corridor\_rush & 18 & 1{,}272.2 & 0/30 & 102.3 & 0.72 \\
+i4\_peak & 16 & 1{,}302.3 & 0/27 & 81.9 & 0.88 \\
+nominal\_day & 3 & 1{,}503.8 & 0/7 & 41.7 & 1.00 \\
+orlando\_event\_egress & 23 & 1{,}364.7 & 0/25 & 85.8 & 0.61 \\
+sebring\_race\_weekend & 26 & 1{,}474.8 & 0/33 & 105.2 & 0.85 \\
+slow\_and\_diverted & 2 & 1{,}791.2 & 0/2 & 204.3 & 1.00 \\
+telemetry\_dropout & 2 & 756.1 & 0/6 & 15.3 & 1.00 \\
+\bottomrule
+\multicolumn{6}{@{}l}{\tiny Mean: door-to-door time, equal for B0 and AI. AI differs: route requests where}\\
+\multicolumn{6}{@{}l}{\tiny the AI's first choice was not the shortest path. ETA columns: AI configuration.}
+\end{tabular}
+\end{table} The cause is the network geometry. Alternatives between the same sites are 236~s to 1{,}391~s longer than the shortest route. The congestion that the simulator produces costs far less. In these cases, agreeing with the shortest path is the correct answer, and the value of the AI lies in the ETA window.
+
+The demonstration scenario is the one case where a detour should win. There, the model underestimates the delay. Its slowdown lasts the whole run at 40\% speed, which lies outside the 20 to 120 minute range of the training slowdowns. On that scenario, ETA coverage is 0.10 and the mean error is 841.4~s. We measured these route results before adding the in-flight reroute and its scoring with observed corridor speeds. A new evaluation run is future work.
+
+\section{Discussion and Limitations}
+The results separate two questions. The first is whether learned, calibrated ETAs are more accurate than a physical baseline. On simulated data they are, by a factor of about two. On real tracks, the position head also beats the baseline, and its windows hold their coverage target. The second is whether better ETAs change route choice. On this network they did not, because the corridor graph offers few competitive alternatives.
+
+The prototype has clear limits. All traffic is simulated, two of the six sites are modeled, and the system uses no weather, NOTAM or live airspace data. Window coverage stays under the 0.80 target in most cases with slowdowns. The demonstration aircraft fly one way, and scripted traffic does not react to them. Real-world use would need a safety case and validation of the model on real eVTOL operations. It would also need live airspace and weather data, a cybersecurity review and agreements with the FAA, FDOT and operators.
+
+\section{Conclusion}
+AeroLink combines a calibrated ETA model, a deterministic route engine and a pilot-decided reroute offer in one advisory system. On held-out simulated flights, the model halves the ETA error of a constant-velocity baseline. Without slowdowns, its windows meet their 80\% target. The route engine agrees with the shortest path on all nine scenarios. This reflects the network geometry rather than an error. Future work will train on longer and more varied slowdowns and repeat the route evaluation with in-flight rerouting. It will also test the model on real eVTOL operations as they begin.
+
+\section*{Acknowledgment}
+Flight tracks contain data from adsb.lol, licensed under the Open Database License 1.0. Airspace data comes from the FAA Aeronautical Data Delivery Service, and highway data from FDOT. The authors developed the software with Claude Code (Anthropic). Claude Opus coordinated the work, and Claude Sonnet and Haiku subagents wrote code that the authors reviewed and tested.
+
+\begin{thebibliography}{00}
+\bibitem{faa2023uam} Federal Aviation Administration, ``Urban Air Mobility (UAM) concept of operations, version 2.0,'' Apr. 2023. [Online]. Available: \url{https://www.faa.gov/sites/faa.gov/files/Urban\%20Air\%20Mobility\%20(UAM)\%20Concept\%20of\%20Operations\%202.0_0.pdf}
+\bibitem{patterson2021nasauam} M. D. Patterson \emph{et al.}, ``An initial concept for intermediate-state, passenger-carrying urban air mobility operations,'' in \emph{AIAA SciTech Forum}, Jan. 2021. [Online]. Available: \url{https://ntrs.nasa.gov/citations/20205010104}
+\bibitem{fdot2026aam} Florida Department of Transportation, ``Advanced air mobility.'' [Online]. Available: \url{https://fdot.gov/aviation/advanced-air-mobility}
+\bibitem{fdot2026orlando} Florida Department of Transportation, ``FDOT and Orlando International Airport celebrate air taxi landing at nation's first vertipad at a commercial airport,'' news release, Nov. 4, 2026. [Online]. Available: \url{https://www.fdot.gov/info/co/news/2026/11042026/}
+\bibitem{ke2017lightgbm} G. Ke, Q. Meng, T. Finley, T. Wang, W. Chen, W. Ma, Q. Ye, and T.-Y. Liu, ``LightGBM: A highly efficient gradient boosting decision tree,'' in \emph{Advances in Neural Information Processing Systems}, vol.~30, 2017.
+\bibitem{romano2019cqr} Y. Romano, E. Patterson, and E. Cand\`es, ``Conformalized quantile regression,'' in \emph{Advances in Neural Information Processing Systems}, vol.~32, 2019.
+\bibitem{taquet2022mapie} V. Taquet, V. Blot, T. Morzadec, L. Lacombe, and N. Brunel, ``MAPIE: An open-source library for distribution-free uncertainty quantification,'' arXiv:2207.12274, 2022.
+\bibitem{ayhan2018eta} S. Ayhan, P. Costas, and H. Samet, ``Predicting estimated time of arrival for commercial flights,'' in \emph{Proc. 24th ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2018, pp.~33--42.
+\bibitem{vovk2005algorithmic} V. Vovk, A. Gammerman, and G. Shafer, \emph{Algorithmic Learning in a Random World}. New York, NY, USA: Springer, 2005, doi: 10.1007/b106715.
+\bibitem{angelopoulos2021gentle} A. N. Angelopoulos and S. Bates, ``A gentle introduction to conformal prediction and distribution-free uncertainty quantification,'' arXiv:2107.07511, 2021.
+\bibitem{hill2020uamconops} B. P. Hill \emph{et al.}, ``UAM vision concept of operations (ConOps), UAM maturity level (UML) 4,'' NASA Contractor Report, Dec. 2020. [Online]. Available: \url{https://ntrs.nasa.gov/citations/20205011091}
+\bibitem{kleinbekman2020rolling} I. C. Kleinbekman, M. Mitici, and P. Wei, ``Rolling-horizon electric vertical takeoff and landing arrival scheduling for on-demand urban air mobility,'' \emph{J. Aerospace Information Systems}, vol.~17, no.~3, pp.~150--159, 2020, doi: 10.2514/1.I010776.
+\bibitem{schafer2014opensky} M. Sch\"afer, M. Strohmeier, V. Lenders, I. Martinovic, and M. Wilhelm, ``Bringing up OpenSky: A large-scale ADS-B sensor network for research,'' in \emph{Proc. 13th Int. Symp. Information Processing in Sensor Networks (IPSN)}, Berlin, Germany, Apr. 2014, pp.~83--94, doi: 10.1109/IPSN.2014.6846743.
+\bibitem{adsblol2026history} adsb.lol, ``Historical data for all aircraft traces known to adsb.lol,'' GitHub repository, ODbL-1.0. [Online]. Available: \url{https://github.com/adsblol/globe_history}
+\bibitem{yen1971kshortest} J. Y. Yen, ``Finding the $K$ shortest loopless paths in a network,'' \emph{Management Science}, vol.~17, no.~11, pp.~712--716, 1971, doi: 10.1287/mnsc.17.11.712.
+\end{thebibliography}
+
+\end{document}
