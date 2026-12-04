@@ -59,3 +59,7 @@ compose.override.yaml
 labels/
 temp/
 .work/
+
+# ESP32-S3 firmware build artifacts and local secrets
+firmware/.pio/
+firmware/include/config.h
